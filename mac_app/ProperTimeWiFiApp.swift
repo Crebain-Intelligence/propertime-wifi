@@ -1,0 +1,1051 @@
+import AppKit
+import CoreLocation
+import CoreWLAN
+import SystemConfiguration
+import SwiftUI
+import SQLite3
+
+private let serviceLabel = "com.local.propertime-wifi"
+private let appLoginLabel = "com.local.propertime-wifi-ui"
+
+struct ConfigDocument: Codable {
+    var enabled: Bool
+    var target_ssid: String
+    var target_network_id: String
+    var timezone: String
+    var propertime_url: String
+    var project: String
+    var task: String
+    var client: String
+    var first_exit_after_hours: Int
+    var exit_refresh_minutes: Int
+    var wifi_poll_seconds: Int
+    var headless: Bool?
+    var notify_on_success: Bool
+    var ui: [String: String]
+}
+
+enum PageCheck: Equatable {
+    case idle, checking, connected, failed(String)
+}
+
+private func reportingDate(timezone: String) -> String {
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    // Resolve the same macOS zone file as the reporting engine and browser.
+    var identifier = timezone
+    if identifier.isEmpty {
+        let local = URL(fileURLWithPath: "/etc/localtime").resolvingSymlinksInPath().path
+        let root = URL(fileURLWithPath: "/usr/share/zoneinfo").resolvingSymlinksInPath().path + "/"
+        if local.hasPrefix(root), FileManager.default.isReadableFile(atPath: local) {
+            identifier = String(local.dropFirst(root.count))
+        }
+    }
+    format.timeZone = TimeZone(identifier: identifier) ?? TimeZone(secondsFromGMT: 0)!
+    format.dateFormat = "yyyy-MM-dd"
+    return format.string(from: Date())
+}
+
+struct AttendanceSummary: Equatable {
+    var entry: String?
+    var exit: String?
+    var unavailable = false
+
+    static func today(in database: URL, day: String) -> Self {
+        guard FileManager.default.fileExists(atPath: database.path) else { return Self() }
+        var connection: OpaquePointer?
+        defer { sqlite3_close(connection) }
+        guard sqlite3_open_v2(database.path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK
+        else { return Self(unavailable: true) }
+
+        let columns = "PRAGMA table_info(daily_state)"
+        var columnStatement: OpaquePointer?
+        defer { sqlite3_finalize(columnStatement) }
+        var hasActiveEntry = false
+        if sqlite3_prepare_v2(connection, columns, -1, &columnStatement, nil) == SQLITE_OK {
+            while sqlite3_step(columnStatement) == SQLITE_ROW {
+                if let name = sqlite3_column_text(columnStatement, 1),
+                   String(cString: name) == "active_entry_time" {
+                    hasActiveEntry = true
+                    break
+                }
+            }
+        }
+        let entryColumn = hasActiveEntry ? "COALESCE(active_entry_time, entry_time)" : "entry_time"
+        let query = "SELECT \(entryColumn), latest_exit_time FROM daily_state WHERE work_date = ?"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK
+        else { return Self(unavailable: true) }
+
+        return day.withCString { day in
+            guard sqlite3_bind_text(statement, 1, day, -1, nil) == SQLITE_OK
+            else { return Self(unavailable: true) }
+            defer { sqlite3_clear_bindings(statement) }
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                return Self(entry: sqlite3_column_text(statement, 0).map { String(cString: $0) },
+                            exit: sqlite3_column_text(statement, 1).map { String(cString: $0) })
+            case SQLITE_DONE:
+                return Self()
+            default:
+                return Self(unavailable: true)
+            }
+        }
+    }
+}
+
+final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationManagerDelegate {
+    @Published var editingAssignment = false
+    @Published var project = ""
+    @Published var task = ""
+    var hasAssignment: Bool {
+        !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    @Published var firstExitHours = 6
+    @Published var refreshMinutes = 15
+    @Published var notificationsEnabled = true
+    @Published var networkConfigured = false
+    @Published private(set) var selectedNetworkName: String?
+    @Published private(set) var networkNameHint = ""
+    private var locationManager: CLLocationManager?
+    @Published private(set) var attendance = AttendanceSummary()
+    @Published var loggedIn = false
+    @Published var serviceRunning = false
+    @Published private(set) var pausedToday = false
+
+    var automationStatus: String {
+        if serviceRunning && !loggedIn { return "Sign-in needed" }
+        if pausedToday { return serviceRunning ? "Paused today" : "Stopped · Paused today" }
+        return serviceRunning ? "Running" : "Stopped"
+    }
+
+    var pauseButtonTitle: String {
+        if pausedToday { return serviceRunning ? "Resume Automation" : "Clear Today’s Pause" }
+        return "Pause Automation for Today"
+    }
+
+    @Published var startAtLogin = true
+    @Published var checkingForUpdate = false
+    @Published var installingUpdate = false
+    @Published var availableVersion: String?
+    @Published var isBusy = false
+    @Published var pageCheck: PageCheck = .idle
+    @Published var showingSetup = false
+    @Published var message = "Finish setup, then start the automation."
+
+    private var config: ConfigDocument?
+    private var statusTimer: Timer?
+    private var updateTimer: Timer?
+    private weak var mainWindow: NSWindow?
+    private var clock: StatusClock?
+
+    private var supportDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ProperTimeWiFi", isDirectory: true)
+    }
+
+    private var pauseURL: URL { supportDirectory.appendingPathComponent("paused-date") }
+    private var configURL: URL { supportDirectory.appendingPathComponent("config.json") }
+    private var loginMarkerURL: URL { supportDirectory.appendingPathComponent("login.ok") }
+    private var launchAgentURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(serviceLabel).plist")
+    }
+
+    private var appLoginAgentURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(appLoginLabel).plist")
+    }
+
+    private var engineURL: URL {
+        Bundle.main.resourceURL!.appendingPathComponent("engine", isDirectory: true)
+    }
+
+    private var pythonURL: URL {
+        URL(fileURLWithPath: "/usr/bin/python3")
+    }
+
+    private var appExecutableURL: URL {
+        Bundle.main.executableURL!
+    }
+
+    override init() {
+        super.init()
+        startAtLogin = UserDefaults.standard.object(forKey: "startAtLogin") as? Bool ?? true
+        prepareConfiguration()
+        reloadConfiguration()
+        refreshStatus()
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "setupFinished") == nil {
+            // Recognize installations configured before the assistant existed.
+            defaults.set(networkConfigured && loggedIn, forKey: "setupFinished")
+        }
+        showingSetup = !defaults.bool(forKey: "setupFinished") && !serviceRunning
+        checkForUpdate(automatic: true)
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { [weak self] _ in
+            self?.checkForUpdate(automatic: true)
+        }
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            self?.refreshStatus()
+        }
+    }
+
+    func attachMainWindow(_ window: NSWindow) {
+        guard mainWindow !== window else { return }
+        if clock == nil { clock = StatusClock(model: self) }
+        mainWindow = window
+        window.delegate = self
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        hideToMenuBar()
+        return false
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        hideToMenuBar()
+    }
+
+    func hideToMenuBar() {
+        guard let clock, let mainWindow else { return }
+        clock.show()
+        mainWindow.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
+        message = "Running from the menu bar."
+    }
+
+    func showMainWindow() {
+        guard let mainWindow else { return }
+        NSApp.setActivationPolicy(.regular)
+        if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
+        mainWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    deinit {
+        statusTimer?.invalidate()
+        updateTimer?.invalidate()
+    }
+
+    func captureCurrentNetwork() {
+        pageCheck = .idle
+        performEngineCommand("capture-network", busyMessage: "Capturing the current Wi-Fi…") { success, output in
+            self.reloadConfiguration()
+            self.message = success
+                ? "Current Wi-Fi saved as the trigger network."
+                : self.clean(output, fallback: "Could not identify the current Wi-Fi.")
+        }
+    }
+
+    func revealNetworkName() {
+        let manager = locationManager ?? CLLocationManager()
+        locationManager = manager
+        manager.delegate = self
+        if manager.authorizationStatus == .notDetermined {
+            networkNameHint = "Allow location access when prompted to read the Wi-Fi name."
+            manager.requestWhenInUseAuthorization()
+        } else {
+            refreshNetworkName()
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus != .notDetermined { refreshNetworkName() }
+    }
+
+    func refreshNetworkName() {
+        guard let config else { return }
+        let id = config.target_network_id
+        let saved = UserDefaults.standard.dictionary(forKey: "selectedNetworkDisplay")
+        let cached = !id.isEmpty && saved?["profile"] as? String == id ? saved?["name"] as? String : nil
+        selectedNetworkName = usableSSID(config.target_ssid) ?? cached
+        guard selectedNetworkName == nil, !id.isEmpty else { return }
+        guard let interface = CWWiFiClient.shared().interface(), let device = interface.interfaceName,
+              let store = SCDynamicStoreCreate(nil, "ProperTime Wi-Fi" as CFString, nil, nil) else {
+            networkNameHint = "Connect to the selected Wi-Fi to read its name."
+            return
+        }
+        func connectedProfile() -> String? {
+            let key = "State:/Network/Interface/\(device)/AirPort" as CFString
+            return (SCDynamicStoreCopyValue(store, key) as? [String: Any])?["ProfileID"] as? String
+        }
+        guard connectedProfile() == id else {
+            networkNameHint = "Reconnect to the selected Wi-Fi to read its name."
+            return
+        }
+        if let name = usableSSID(interface.ssid()), connectedProfile() == id {
+            selectedNetworkName = name
+            UserDefaults.standard.set(["profile": id, "name": name], forKey: "selectedNetworkDisplay")
+        } else if locationManager?.authorizationStatus == .denied || locationManager?.authorizationStatus == .restricted {
+            networkNameHint = "Allow ProperTime Wi-Fi in System Settings → Privacy & Security → Location Services to show its name."
+        } else {
+            networkNameHint = "macOS may require location access to show the Wi-Fi name."
+        }
+    }
+
+    private func usableSSID(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value != "<redacted>" else { return nil }
+        return value
+    }
+
+    func signIn() {
+        pageCheck = .idle
+        guard networkConfigured else {
+            message = "Capture the trigger Wi-Fi before signing in."
+            return
+        }
+        performEngineCommand("login-auto", busyMessage: "Complete sign-in in the browser window…") { success, output in
+            self.loggedIn = FileManager.default.fileExists(atPath: self.loginMarkerURL.path)
+            self.message = success
+                ? "ProperTime sign-in saved."
+                : self.clean(output, fallback: "ProperTime sign-in did not complete.")
+        }
+    }
+
+    func checkProperTimePage() {
+        guard !isBusy else { return }
+        guard networkConfigured, loggedIn else {
+            pageCheck = .failed("Save your Wi-Fi and sign in, then try again.")
+            return
+        }
+        pageCheck = .checking
+        performEngineCommand("check-page", busyMessage: "Checking the ProperTime page…") { success, output in
+            let reason = self.clean(output, fallback: "Try again or sign in again.")
+            self.pageCheck = success ? .connected : .failed(reason)
+            self.message = success ? "ProperTime page check passed." : "ProperTime page check failed."
+        }
+    }
+
+    func recordManualEntry() {
+        guard loggedIn else {
+            message = "Sign in to ProperTime before recording an entry."
+            return
+        }
+        guard saveSettings() else { return }
+        performEngineCommand("manual-entry", busyMessage: "Recording today’s entry…") { success, output in
+            self.refreshStatus()
+            self.message = self.clean(
+                output,
+                fallback: success ? "Entry update completed." : "Could not record today’s entry."
+            )
+        }
+    }
+
+    func updateManualExit() {
+        guard loggedIn else {
+            message = "Sign in to ProperTime before updating the exit."
+            return
+        }
+        guard attendance.entry != nil else {
+            message = "Record or confirm today’s entry before updating the exit."
+            return
+        }
+        guard saveSettings() else { return }
+        performEngineCommand("manual-exit", busyMessage: "Updating today’s exit and task row…") { success, output in
+            self.refreshStatus()
+            self.message = self.clean(
+                output,
+                fallback: success ? "Exit update completed." : "Could not update today’s exit."
+            )
+        }
+    }
+
+    @discardableResult
+    func saveSettings() -> Bool {
+        guard var updated = config else { return false }
+        updated.project = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.task = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !updated.project.isEmpty, !updated.task.isEmpty else {
+            message = "Enter a project and task to save your settings."
+            return false
+        }
+        updated.first_exit_after_hours = firstExitHours
+        updated.exit_refresh_minutes = refreshMinutes
+        updated.notify_on_success = notificationsEnabled
+        do {
+            try writeConfig(updated)
+            config = updated
+            message = "Settings saved."
+            return true
+        } catch {
+            message = "Could not save settings: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func finishSetup() {
+        guard networkConfigured, loggedIn, saveSettings() else { return }
+        UserDefaults.standard.set(true, forKey: "setupFinished")
+        showingSetup = false
+        editingAssignment = false
+        message = serviceRunning ? "Setup saved." : "Setup complete. Choose Start Automation when you’re ready."
+    }
+
+    func setStartAtLogin(_ enabled: Bool) {
+        startAtLogin = enabled
+        UserDefaults.standard.set(enabled, forKey: "startAtLogin")
+        do {
+            try updateAppLoginAgent(enabled: enabled)
+            if serviceRunning {
+                try installLaunchAgent()
+                serviceRunning = true
+            }
+            message = enabled
+                ? "Automation and the menu bar will start when you log in."
+                : "Automatic startup is disabled."
+        } catch {
+            startAtLogin.toggle()
+            UserDefaults.standard.set(startAtLogin, forKey: "startAtLogin")
+            message = "Could not change startup setting: \(error.localizedDescription)"
+        }
+    }
+
+    func toggleDailyPause() {
+        guard let config else { return }
+        do {
+            if pausedToday {
+                try FileManager.default.removeItem(at: pauseURL)
+                pausedToday = false
+                message = serviceRunning ? "Normal reporting has resumed." : "Today’s pause cleared. Automation is stopped."
+            } else {
+                let day = reportingDate(timezone: config.timezone)
+                try day.write(to: pauseURL, atomically: true, encoding: .utf8)
+                pausedToday = true
+                message = "Paused attendance updates for \(day)."
+            }
+            clock?.refresh()
+        } catch {
+            message = "Could not change today’s pause: \(error.localizedDescription)"
+        }
+    }
+
+    func startAutomation() {
+        guard networkConfigured else {
+            message = "Capture the trigger Wi-Fi first."
+            return
+        }
+        guard loggedIn else {
+            message = "Sign in to ProperTime first."
+            return
+        }
+        guard saveSettings() else { return }
+        guard var updated = config else { return }
+        updated.enabled = true
+        updated.notify_on_success = notificationsEnabled
+        do {
+            try writeConfig(updated)
+            config = updated
+            try updateAppLoginAgent(enabled: startAtLogin)
+            try installLaunchAgent()
+            serviceRunning = true
+            message = "Automation is running in the background."
+        } catch {
+            message = "Could not start automation: \(error.localizedDescription)"
+        }
+    }
+
+    func stopAutomation() {
+        _ = runSync(
+            executable: URL(fileURLWithPath: "/bin/launchctl"),
+            arguments: ["bootout", "gui/\(getuid())/\(serviceLabel)"]
+        )
+        if var updated = config {
+            updated.enabled = false
+            try? writeConfig(updated)
+            config = updated
+        }
+        refreshStatus()
+        message = "Automation stopped."
+    }
+
+    func testNotification() {
+        let process = Process()
+        process.executableURL = appExecutableURL
+        process.arguments = ["--notify", "ProperTime Wi-Fi", "Notifications are working."]
+        try? process.run()
+        message = "Sent a test notification."
+    }
+
+    func openLogs() {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/ProperTimeWiFi", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+    }
+
+    func openProperTime() {
+        guard let address = config?.propertime_url, let url = URL(string: address),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              url.host != nil else {
+            message = "Check the ProperTime URL in Advanced Config."
+            return
+        }
+        if !NSWorkspace.shared.open(url) {
+            message = "Could not open ProperTime in your default browser."
+        }
+    }
+
+    func openAdvancedConfig() {
+        NSWorkspace.shared.open(configURL)
+    }
+
+    func refreshStatus() {
+        if let config {
+            let day = reportingDate(timezone: config.timezone)
+            let paused = (try? String(contentsOf: pauseURL, encoding: .utf8)) == day
+            if paused != pausedToday { pausedToday = paused }
+            let latest = AttendanceSummary.today(in: supportDirectory.appendingPathComponent("state.sqlite3"), day: day)
+            if latest != attendance { attendance = latest }
+        }
+        loggedIn = FileManager.default.fileExists(atPath: loginMarkerURL.path)
+        let result = runSync(
+            executable: URL(fileURLWithPath: "/bin/launchctl"),
+            arguments: ["print", "gui/\(getuid())/\(serviceLabel)"]
+        )
+        serviceRunning = result.status == 0
+        clock?.refresh()
+    }
+
+    private func prepareConfiguration() {
+        do {
+            try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+            let defaults = UserDefaults.standard
+            let migrationKey = "appliedBackgroundReportingDefault"
+            if !FileManager.default.fileExists(atPath: configURL.path) {
+                let template = engineURL.appendingPathComponent("config.example.json")
+                try FileManager.default.copyItem(at: template, to: configURL)
+            } else if !defaults.bool(forKey: migrationKey) {
+                // Older app installs copied an explicit false from the bundled template.
+                let data = try Data(contentsOf: configURL)
+                if var settings = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   settings["headless"] as? Bool == false {
+                    settings["headless"] = true
+                    let updated = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
+                    try updated.write(to: configURL, options: .atomic)
+                }
+            }
+            defaults.set(true, forKey: migrationKey)
+        } catch {
+            message = "Could not prepare app data: \(error.localizedDescription)"
+        }
+    }
+
+    private func reloadConfiguration() {
+        do {
+            let data = try Data(contentsOf: configURL)
+            let loaded = try JSONDecoder().decode(ConfigDocument.self, from: data)
+            config = loaded
+            project = loaded.project
+            task = loaded.task
+            editingAssignment = project.isEmpty || task.isEmpty
+            firstExitHours = loaded.first_exit_after_hours
+            refreshMinutes = loaded.exit_refresh_minutes
+            notificationsEnabled = loaded.notify_on_success
+            networkConfigured = !loaded.target_network_id.isEmpty || !loaded.target_ssid.isEmpty
+            refreshNetworkName()
+            loggedIn = FileManager.default.fileExists(atPath: loginMarkerURL.path)
+        } catch {
+            message = "Could not read configuration: \(error.localizedDescription)"
+        }
+    }
+
+    private func writeConfig(_ document: ConfigDocument) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(document)
+        try data.write(to: configURL, options: .atomic)
+    }
+
+    private func performEngineCommand(
+        _ command: String,
+        busyMessage: String,
+        completion: @escaping (Bool, String) -> Void
+    ) {
+        guard !isBusy else { return }
+        isBusy = true
+        message = busyMessage
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = pythonURL
+        process.arguments = ["-m", "propertime_wifi.main", command, "--config", configURL.path]
+        process.currentDirectoryURL = engineURL
+        process.environment = engineEnvironment()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.terminationHandler = { [weak self] task in
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                self?.isBusy = false
+                completion(task.terminationStatus == 0, output)
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            isBusy = false
+            completion(false, error.localizedDescription)
+        }
+    }
+
+    private func installLaunchAgent() throws {
+        let logs = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/ProperTimeWiFi", isDirectory: true)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: launchAgentURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let plist: [String: Any] = [
+            "Label": serviceLabel,
+            "ProgramArguments": [
+                pythonURL.path,
+                "-m",
+                "propertime_wifi.main",
+                "run",
+                "--config",
+                configURL.path,
+            ],
+            "WorkingDirectory": engineURL.path,
+            "RunAtLoad": startAtLogin,
+            "KeepAlive": startAtLogin,
+            "ThrottleInterval": 30,
+            "StandardOutPath": logs.appendingPathComponent("launch-agent.stdout.log").path,
+            "StandardErrorPath": logs.appendingPathComponent("launch-agent.stderr.log").path,
+            "EnvironmentVariables": [
+                "PROPERTIME_NOTIFICATION_COMMAND": appExecutableURL.path,
+                "PYTHONPATH": "\(engineURL.appendingPathComponent("vendor").path):\(engineURL.path)",
+            ],
+        ]
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
+        try data.write(to: launchAgentURL, options: .atomic)
+
+        _ = runSync(
+            executable: URL(fileURLWithPath: "/bin/launchctl"),
+            arguments: ["bootout", "gui/\(getuid())/\(serviceLabel)"]
+        )
+        let result = runSync(
+            executable: URL(fileURLWithPath: "/bin/launchctl"),
+            arguments: ["bootstrap", "gui/\(getuid())", launchAgentURL.path]
+        )
+        if result.status != 0 {
+            throw NSError(
+                domain: "ProperTimeWiFi",
+                code: Int(result.status),
+                userInfo: [NSLocalizedDescriptionKey: clean(result.output, fallback: "launchctl failed")]
+            )
+        }
+        if !startAtLogin {
+            let kickstart = runSync(
+                executable: URL(fileURLWithPath: "/bin/launchctl"),
+                arguments: ["kickstart", "gui/\(getuid())/\(serviceLabel)"]
+            )
+            if kickstart.status != 0 {
+                throw NSError(
+                    domain: "ProperTimeWiFi",
+                    code: Int(kickstart.status),
+                    userInfo: [NSLocalizedDescriptionKey: clean(kickstart.output, fallback: "launchctl kickstart failed")]
+                )
+            }
+        }
+    }
+
+    private func updateAppLoginAgent(enabled: Bool) throws {
+        try FileManager.default.createDirectory(
+            at: appLoginAgentURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        _ = runSync(
+            executable: URL(fileURLWithPath: "/bin/launchctl"),
+            arguments: ["bootout", "gui/\(getuid())/\(appLoginLabel)"]
+        )
+        if !enabled {
+            if FileManager.default.fileExists(atPath: appLoginAgentURL.path) {
+                try FileManager.default.removeItem(at: appLoginAgentURL)
+            }
+            return
+        }
+        let plist: [String: Any] = [
+            "Label": appLoginLabel,
+            "ProgramArguments": [
+                "/usr/bin/open",
+                "-gj",
+                Bundle.main.bundlePath,
+            ],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua",
+        ]
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
+        try data.write(to: appLoginAgentURL, options: .atomic)
+    }
+
+    private func runSync(executable: URL, arguments: [String]) -> (status: Int32, output: String) {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+            process.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+    }
+
+    private func engineEnvironment() -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["PYTHONPATH"] = "\(engineURL.appendingPathComponent("vendor").path):\(engineURL.path)"
+        return environment
+    }
+
+    private func clean(_ output: String, fallback: String) -> String {
+        let lines = output
+            .split(separator: "\n")
+            .map(String.init)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        return lines.last ?? fallback
+    }
+}
+
+struct StatusPill: View {
+    let active: Bool
+    let activeText: String
+    let inactiveText: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(active ? Color.green : Color.secondary.opacity(0.55))
+                .frame(width: 9, height: 9)
+            Text(active ? activeText : inactiveText)
+                .font(.subheadline.weight(.medium))
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(.quaternary, in: Capsule())
+    }
+}
+
+struct ContentView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                GroupBox {
+                    VStack(spacing: 12) {
+                        HStack(spacing: 24) {
+                            LabeledContent("Entry", value: model.attendance.entry ?? missingTime)
+                            Divider()
+                            LabeledContent("Latest exit", value: model.attendance.exit ?? missingTime)
+                            Button("Open ProperTime") { model.openProperTime() }
+                                .help("Open the reporting site in your default browser for manual changes.")
+                        }
+                        Divider()
+                        HStack {
+                            Text("Manual update")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Entry") { model.recordManualEntry() }
+                                .disabled(model.isBusy || !model.loggedIn)
+                                .help("Confirm an open entry or start a new interval after the latest exit.")
+                            Button("Exit") { model.updateManualExit() }
+                                .disabled(model.isBusy || !model.loggedIn || model.attendance.entry == nil)
+                                .help("Close the open interval or replace its latest exit and task row.")
+                        }
+                    }
+                    .monospacedDigit()
+                    .padding(.vertical, 4)
+                } label: {
+                    HStack {
+                        Text("Today")
+                        Spacer()
+                        Button(model.pauseButtonTitle) { model.toggleDailyPause() }
+                            .font(.callout)
+                    }
+                }
+                setup
+                ReportingSettings(model: model)
+                controls
+                Text(model.message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+            }
+            .padding(26)
+        }
+        .frame(width: 600, height: 680)
+    }
+
+    private var missingTime: String { model.attendance.unavailable ? "Unavailable" : "—" }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: "clock.badge.checkmark")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("ProperTime Wi-Fi")
+                    .font(.title2.weight(.semibold))
+                Text("Automatic entry and continuously refreshed exit")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            StatusPill(
+                active: model.serviceRunning && model.loggedIn && !model.pausedToday,
+                activeText: "Running",
+                inactiveText: model.automationStatus
+            )
+        }
+    }
+
+    private var setup: some View {
+        GroupBox("Setup") {
+            VStack(spacing: 13) {
+                HStack {
+                    Label("Trigger Wi-Fi", systemImage: "wifi")
+                    Spacer()
+                    if let name = model.selectedNetworkName {
+                        Text(name).textSelection(.enabled)
+                    } else if model.networkConfigured {
+                        Text("Name unavailable").foregroundStyle(.secondary)
+                            .help(model.networkNameHint)
+                    } else {
+                        Text("None selected").foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+                HStack {
+                    Label("ProperTime account", systemImage: "person.crop.circle")
+                    Spacer()
+                    StatusPill(
+                        active: model.loggedIn,
+                        activeText: "Signed in",
+                        inactiveText: "Sign-in needed"
+                    )
+                }
+                HStack {
+                    PageCheckStatus(result: model.pageCheck)
+                    Spacer()
+                    Button("Setup") { model.showingSetup = true }
+                        .disabled(model.isBusy)
+                }
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+}
+
+struct PageCheckControl: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("Check ProperTime Page") { model.checkProperTimePage() }
+                .disabled(model.isBusy || !model.loggedIn)
+            PageCheckStatus(result: model.pageCheck)
+        }
+    }
+}
+
+struct PageCheckStatus: View {
+    let result: PageCheck
+
+    var body: some View {
+        Group {
+            switch result {
+            case .idle: EmptyView()
+            case .checking:
+                HStack { ProgressView().controlSize(.small); Text("Checking connection…") }
+            case .connected:
+                Label("Connected · Today’s reporting page opened.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            case .failed(let reason):
+                Label("Page check failed. " + reason, systemImage: "exclamationmark.triangle.fill")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+struct ReportingSettings: View {
+    @ObservedObject var model: AppModel
+    var inSetup = false
+
+    var body: some View {
+        GroupBox("Reporting") {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
+                if inSetup || model.editingAssignment {
+                    GridRow {
+                        Text("Project")
+                        TextField("Project", text: $model.project)
+                    }
+                    GridRow {
+                        Text("Task")
+                        HStack {
+                            TextField("Task", text: $model.task)
+                            if !inSetup {
+                                Button("Done") {
+                                    if model.saveSettings() { model.editingAssignment = false }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    GridRow {
+                        Text("Project / task")
+                        HStack {
+                            Text("\(model.project) / \(model.task)")
+                                .foregroundStyle(.secondary)
+                            Button("Edit…") { model.editingAssignment = true }
+                                .accessibilityLabel("Edit project and task")
+                        }
+                    }
+                }
+                GridRow {
+                    Text("First exit")
+                    Stepper("After \(model.firstExitHours) hours", value: $model.firstExitHours, in: 1...24)
+                }
+                GridRow {
+                    Text("Exit updates")
+                    Stepper("Every \(model.refreshMinutes) minutes", value: $model.refreshMinutes, in: 5...60, step: 5)
+                }
+                GridRow {
+                    Text("Notifications")
+                    HStack {
+                        Toggle("Notify after every entry and exit update", isOn: $model.notificationsEnabled)
+                        Button("Test") { model.testNotification() }
+                    }
+                }
+                GridRow {
+                    Text("Startup")
+                    Toggle(
+                        "Start automation and menu bar when I log in",
+                        isOn: Binding(
+                            get: { model.startAtLogin },
+                            set: { model.setStartAtLogin($0) }
+                        )
+                    )
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .padding(.vertical, 6)
+        }
+    }
+
+}
+
+extension ContentView {
+    fileprivate var controls: some View {
+        HStack {
+            Button("Save Settings") { model.saveSettings() }
+                .disabled(model.isBusy)
+            Button("Advanced Config…") { model.openAdvancedConfig() }
+            Button("Logs…") { model.openLogs() }
+            Button("Hide to Menu Bar") { model.hideToMenuBar() }
+            Spacer()
+            if model.serviceRunning {
+                Button("Stop Automation", role: .destructive) { model.stopAutomation() }
+            } else {
+                Button("Start Automation") { model.startAutomation() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isBusy || !model.networkConfigured || !model.loggedIn)
+            }
+        }
+    }
+}
+
+struct WindowAccessor: NSViewRepresentable {
+    let onResolve: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window { onResolve(window) }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            if let window = nsView.window { onResolve(window) }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        model?.installingUpdate == true ? .terminateCancel : .terminateNow
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let model else { return true }
+        model.showMainWindow()
+        return false
+    }
+}
+
+struct ProperTimeWiFiApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        Window("ProperTime Wi-Fi", id: "main") {
+            Group {
+                if model.showingSetup {
+                    SetupAssistant(model: model)
+                } else {
+                    ContentView(model: model)
+                }
+            }
+            .disabled(model.installingUpdate)
+            .background(WindowAccessor { window in
+                delegate.model = model
+                model.attachMainWindow(window)
+            })
+        }
+        .windowResizability(.contentSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button(model.updateMenuTitle) { model.checkForUpdate() }
+                    .disabled(model.isBusy || model.checkingForUpdate || model.installingUpdate)
+            }
+        }
+
+        Settings {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("ProperTime Wi-Fi")
+                    .font(.headline)
+                Text("Use the main window to configure and control the automation.")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(24)
+            .frame(width: 420)
+        }
+    }
+}
+

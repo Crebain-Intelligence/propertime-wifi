@@ -1,0 +1,34 @@
+# Local runtime and credentials
+.venv/
+config.json
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+propertime-session.json
+*.sqlite3
+*.sqlite3-*
+browser-profile/
+artifacts/
+*.log
+
+# Build outputs
+build/
+dist/
+*.app/
+*.dSYM/
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# macOS / editors
+.DS_Store
+.idea/
+.vscode/
+

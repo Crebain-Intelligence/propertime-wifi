@@ -1,0 +1,153 @@
+# ProperTime Wi-Fi
+
+<p align="center">
+  <img src="mac_app/Assets/AppIcon.png" width="160" alt="ProperTime Wi-Fi clock icon">
+</p>
+
+A macOS utility that reports ProperTime attendance when the computer connects to a configured Wi-Fi network.
+
+## What it does
+
+- Captures a target Wi-Fi without storing its password.
+- Prevents duplicate punch-ins while supporting multiple work intervals in one day.
+- Shows the trigger Wi-Fi and today’s latest entry and exit in the main window, using the most recent attendance check.
+- Provides manual **Entry** and **Exit** buttons for immediate attendance updates.
+- After six hours, reports an exit and one task row for your selected assignment per worked interval.
+- While still connected, replaces the exit and the same row every 15 minutes.
+- Sends a notification after every successful entry and exit update.
+- Runs in the menu bar and can start automatically at login.
+- Stops safely on expired login, CAPTCHA, missing selectors, or unexpected page state.
+
+The six-hour delay and refresh interval are configurable. Under **Reporting**, choose **Edit…** next to **Project / task** to change the assignment.
+
+On ProperTime’s standard daily page, the app uses the selected date and the underlying punch and row controls across display languages. It opens **New line** before selecting the configured project and task. Use the assignment names from your account. Custom layouts may require selectors in **Advanced Config…**.
+
+## Install on a Mac
+
+1. On an Apple silicon Mac running macOS 13.5 or newer, sign in to GitHub with an account that has access to this private repository. Download the attached `ProperTime-WiFi-<version>.zip` from the [latest release](https://github.com/Crebain-Intelligence/propertime-wifi/releases/latest).
+2. Double-click the ZIP in Finder and drag **ProperTime Wi-Fi.app** into **Applications**.
+3. The app uses Apple’s command-line Python. In Terminal, run `/usr/bin/python3 --version`. If macOS prompts you to install the Command Line Tools, complete the installation, then repeat the command. It should print Python 3.9 or newer.
+4. Install the Chromium version that matches the app. Run this command in Terminal under the same Mac account that will run the automation. You can run it again after an app update.
+
+   ```sh
+   PYTHONPATH="/Applications/ProperTime Wi-Fi.app/Contents/Resources/engine/vendor" /usr/bin/python3 -m playwright install chromium
+   ```
+
+5. Open **ProperTime Wi-Fi** from Applications. Have your ProperTime sign-in details ready. Setup uses the website through a dedicated browser session and requires no API key.
+
+Automatic reporting runs in the background. **Sign In** opens the sign-in window, and **Open ProperTime** opens the site for manual edits. On first launch after upgrading, the app switches the previous foreground default to background reporting. To show the automation browser for troubleshooting, set `headless` to `false` in **Advanced Config…** and reopen the app.
+
+## Update the app
+
+Version 1.2.0 and earlier require one manual upgrade. Download the latest app from the [releases page](https://github.com/Crebain-Intelligence/propertime-wifi/releases/latest) and replace your copy of the app. For subsequent updates, install GitHub CLI and run `gh auth login --hostname github.com` once using an account with read access to this repository. [GitHub CLI installation](https://cli.github.com/)
+
+ProperTime Wi-Fi checks on launch and once a day while running. When a release is available, the app menu and the menu-bar clock show **Update to …**. You can also choose **Check for Updates…** at any time. Choose **Install and Relaunch** to download and verify the release. If the update needs a newer Chromium revision, the app downloads it before installing. Your account, settings, and attendance history stay in place. A running automation service restarts with the new version. If reporting or sign-in is underway, let it finish and retry the update.
+
+## First-time setup
+
+On first launch the Setup Assistant opens at step 1. If you choose **Set Up Later**, reopen it from the main window with **Setup**, including while automation is running.
+
+1. **Choose your work Wi-Fi.** Connect the Mac to the network that should trigger reporting, then choose **Use Current Wi-Fi**. Confirm the name under **Selected Wi-Fi** and choose **Continue**. If the name is unavailable, choose **Show Wi-Fi Name** and allow location access when macOS asks.
+2. **Connect your ProperTime account.** Choose **Sign In** and log in in the browser window that opens. Back in the assistant, choose **Check ProperTime Page**. Look for **Connected · Today’s reporting page opened.** If the session has expired, choose **Sign In Again** and repeat the check. Choose **Continue**.
+3. **Review your reporting settings.** Enter the project and task names from your ProperTime account. The first exit defaults to **6 hours**, with updates every **15 minutes**. By default, reporting uses the Mac’s local time zone and falls back to UTC if it cannot read that zone. An existing explicit time zone in Advanced Config takes precedence. Choose your notification and start-at-login preferences, then **Finish Setup**.
+
+### Start and verify
+
+Choose **Start Automation** when you’re ready to record real attendance. On the trigger network, the app checks Today and can punch in immediately. Look for **Running** in the main window. Verify **Trigger Wi-Fi**, **Entry**, and **Latest exit** against Today in ProperTime. A dash means the app has no saved time for that field today. **Logs…** opens the service logs if an update fails.
+
+Use **Entry** in **Today** to record an immediate punch-in. If the latest interval already has both an entry and exit, **Entry** starts another work interval; if an interval is still open, it confirms that entry without creating a duplicate. Use **Exit** to close the open interval, or to replace the latest exit when the interval is already closed, and run the same task-row update as the automation. These manual controls work whether the background automation is running, stopped, or paused. Only one update uses the dedicated reporting browser at a time.
+
+For a manual correction, choose **Open ProperTime** in **Today**. It opens the configured site in your default browser. Sign in there if prompted, open Today, and edit the report. Choose **Pause Automation for Today** in the dashboard or clock menu to skip automatic punch-ins and exit updates for the rest of the reporting day. An update already underway can finish. The pause survives reconnects and restarts and expires at midnight in the configured time zone. Choose **Resume Automation** to resume earlier. A stopped service stays stopped.
+
+Use the yellow minimize button, close the window, or choose **Hide to Menu Bar** to leave the app running in the menu bar. Click the clock icon and choose **Open ProperTime Wi-Fi** to return. You can also reopen the app from Applications.
+
+## Why it signs in separately
+
+The Setup Assistant signs in through a dedicated Chromium profile. If the session expires, the app tries the saved sign-in already filled in on ProperTime’s login page. If a person needs to sign in, the service waits. Open **Setup**, continue to the account step, and choose **Sign In** to resume reporting. **Open ProperTime** uses your default browser’s own session for manual edits.
+
+## Safety model
+
+The ProperTime page is the source of truth. Before every change, the engine reconciles today's visible state instead of blindly replaying clicks.
+
+On a same-day reconnect, the app reuses the entry visible on Today. If it already recorded an entry locally and cannot verify that time on the page, it pauses that update. For a first punch, the app must recognize an empty entry field. If your layout needs calibration, point `ui.entry_time` at the element displaying today's saved punch-in (including its empty state). The app records the attempt before clicking. If a response is lost, check Today and complete a missing entry manually; once the time appears the app can resume.
+
+On a split day, ProperTime requires a separate task row for each entry–exit pair. When a punch succeeded but its task row is missing, the app repairs the row using the existing punch. It preserves completed intervals and reports a conflict if another task overlaps the interval.
+
+On the standard daily page, exits earlier than the first visible entry stay in ProperTime. The app starts pairing work intervals at that first entry and shows the latest exit from those intervals.
+
+For an exit refresh it:
+
+1. verifies the existing attendance state;
+2. removes the latest interval’s matching task row;
+3. removes the latest interval’s existing exit;
+4. reports the new real-time exit;
+5. records one row from that interval’s entry to its new exit;
+6. saves and verifies the result.
+
+If a control cannot be identified unambiguously, no speculative click is made. The app records a diagnostic screenshot, logs the error, and notifies the user.
+
+## Local data
+
+After interactive login, the app saves the cookies for the configured reporting URL in an owner-readable file inside its private browser profile. It checks the reporting page in a fresh browser before confirming sign-in. Protect this profile as you would a signed-in browser session. When ProperTime expires a session, use **Sign In Again**.
+
+Runtime data stays outside the repository:
+
+| Data | Location |
+|---|---|
+| Configuration and audit database | `~/Library/Application Support/ProperTimeWiFi/` |
+| Dedicated browser session | `~/Library/Application Support/ProperTimeWiFi/browser-profile/` |
+| Diagnostic screenshots | `~/Library/Application Support/ProperTimeWiFi/artifacts/` |
+| Logs | `~/Library/Logs/ProperTimeWiFi/` |
+| Launch agents | `~/Library/LaunchAgents/com.local.propertime-wifi*.plist` |
+
+The app does not store the Wi-Fi password or the ProperTime password in `config.json`.
+
+## Development
+
+Requirements:
+
+- macOS 13.5 or newer
+- Apple Command Line Tools with Swift
+- Python 3.9 or newer
+
+```sh
+make bootstrap
+make check
+make build
+```
+
+The build bundles the declared runtime dependencies from the build environment. The built app is written to `dist/ProperTime Wi-Fi.app`. Create the release archive with:
+
+```sh
+make package
+```
+
+### Command-line diagnostics
+
+The native app is recommended, but the engine also exposes:
+
+```sh
+./manage network
+./manage capture-network
+./manage login
+./manage diagnose
+./manage once      # performs real reporting actions
+./manage logs
+```
+
+## Releases
+
+The project follows [Semantic Versioning](https://semver.org/). Update `VERSION` and `CHANGELOG.md`, commit the change, and push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow tests, builds, packages, and publishes the app archive.
+
+See [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
+
+## Limitations
+
+- The Mac must be awake and online when an update is due.
+- The final reported exit can precede Wi-Fi departure by up to the configured refresh interval.
+- ProperTime layouts vary by organization; advanced CSS selectors may require one-time calibration.
+- This is internal automation and is not an official ProperTime product.
+
+## License
+
+See [LICENSE](LICENSE) for copyright and usage terms.

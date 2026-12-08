@@ -1,0 +1,75 @@
+#!/bin/zsh
+set -euo pipefail
+
+ROOT_DIR="${0:A:h}"
+VENV_DIR="$ROOT_DIR/.venv"
+CONFIG_FILE="$ROOT_DIR/config.json"
+LABEL="com.local.propertime-wifi"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+
+usage() {
+  print "Usage: ./manage {bootstrap|network|capture-network|login|diagnose|once|install|uninstall|status|logs}"
+}
+
+require_runtime() {
+  if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+    print "Run ./manage bootstrap first"
+    exit 2
+  fi
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    cp "$ROOT_DIR/config.example.json" "$CONFIG_FILE"
+    print "Created $CONFIG_FILE. Set target_ssid before continuing."
+    exit 2
+  fi
+}
+
+case "${1:-}" in
+  bootstrap)
+    if [[ ! -d "$VENV_DIR" ]]; then
+      /usr/bin/python3 -m venv "$VENV_DIR"
+    fi
+    "$VENV_DIR/bin/python" -m pip install --upgrade pip
+    "$VENV_DIR/bin/python" -m pip install -r "$ROOT_DIR/requirements.txt"
+    "$VENV_DIR/bin/python" -m playwright install chromium
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+      cp "$ROOT_DIR/config.example.json" "$CONFIG_FILE"
+    fi
+    print "Bootstrap complete. Edit $CONFIG_FILE, then run ./manage login."
+    ;;
+  network|capture-network|login|diagnose|once)
+    require_runtime
+    exec "$VENV_DIR/bin/python" -m propertime_wifi.main "$1" --config "$CONFIG_FILE"
+    ;;
+  install)
+    require_runtime
+    mkdir -p "$HOME/Library/LaunchAgents"
+    sed \
+      -e "s|__LABEL__|$LABEL|g" \
+      -e "s|__PYTHON__|$VENV_DIR/bin/python|g" \
+      -e "s|__ROOT__|$ROOT_DIR|g" \
+      -e "s|__CONFIG__|$CONFIG_FILE|g" \
+      "$ROOT_DIR/launch-agent.plist.template" > "$PLIST"
+    launchctl bootout "gui/$UID/$LABEL" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$UID" "$PLIST"
+    print "Installed and started $LABEL"
+    ;;
+  uninstall)
+    launchctl bootout "gui/$UID/$LABEL" >/dev/null 2>&1 || true
+    if [[ -f "$PLIST" ]]; then
+      mv "$PLIST" "$HOME/.Trash/$LABEL.$(date +%Y%m%d-%H%M%S).plist"
+    fi
+    print "Stopped the service and moved its LaunchAgent file to Trash. Local logs and state were retained."
+    ;;
+  status)
+    launchctl print "gui/$UID/$LABEL" 2>/dev/null || print "Service is not installed"
+    ;;
+  logs)
+    touch "$HOME/Library/Logs/ProperTimeWiFi/service.log"
+    tail -n 100 -f "$HOME/Library/Logs/ProperTimeWiFi/service.log"
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
+

@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+
+@dataclass(frozen=True)
+class DayState:
+    work_date: str
+    entry_time: Optional[str]
+    entry_at: Optional[str]
+    active_entry_time: Optional[str]
+    latest_exit_time: Optional[str]
+    latest_exit_at: Optional[str]
+
+
+class StateStore:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = sqlite3.connect(str(path))
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS daily_state (
+                work_date TEXT PRIMARY KEY,
+                entry_time TEXT,
+                entry_at TEXT,
+                active_entry_time TEXT,
+                latest_exit_time TEXT,
+                latest_exit_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS event_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                level TEXT NOT NULL,
+                action TEXT NOT NULL,
+                details TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS entry_attempts (work_date TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS interval_entry_attempts (
+                work_date TEXT NOT NULL,
+                after_exit_time TEXT NOT NULL,
+                PRIMARY KEY (work_date, after_exit_time)
+            );
+            """
+        )
+        columns = {
+            row[1] for row in self.connection.execute("PRAGMA table_info(daily_state)")
+        }
+        if "active_entry_time" not in columns:
+            self.connection.execute(
+                "ALTER TABLE daily_state ADD COLUMN active_entry_time TEXT"
+            )
+        self.connection.execute(
+            """UPDATE daily_state SET active_entry_time = entry_time
+               WHERE active_entry_time IS NULL AND entry_time IS NOT NULL"""
+        )
+        self.connection.commit()
+
+    def get_day(self, work_date: str) -> DayState:
+        row = self.connection.execute(
+            "SELECT * FROM daily_state WHERE work_date = ?", (work_date,)
+        ).fetchone()
+        if row is None:
+            return DayState(work_date, None, None, None, None, None)
+        return DayState(
+            row["work_date"],
+            row["entry_time"],
+            row["entry_at"],
+            row["active_entry_time"],
+            row["latest_exit_time"],
+            row["latest_exit_at"],
+        )
+
+    def record_entry(self, work_date: str, entry_time: str, now: datetime) -> None:
+        stamp = now.isoformat()
+        self.connection.execute(
+            """
+            INSERT INTO daily_state(work_date, entry_time, entry_at, active_entry_time, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(work_date) DO UPDATE SET
+                entry_time = excluded.entry_time,
+                entry_at = excluded.entry_at,
+                active_entry_time = excluded.active_entry_time,
+                updated_at = excluded.updated_at
+            """,
+            (work_date, entry_time, stamp, entry_time, stamp),
+        )
+        self.connection.commit()
+
+    def reserve_entry(self, work_date: str) -> bool:
+        # Commit before the browser click. A crash or lost response must not replay it.
+        with self.connection:
+            result = self.connection.execute(
+                """INSERT OR IGNORE INTO entry_attempts (work_date)
+                   SELECT ? WHERE NOT EXISTS (
+                       SELECT 1 FROM daily_state WHERE work_date = ?
+                       AND (entry_time IS NOT NULL OR latest_exit_time IS NOT NULL)
+                   )""",
+                (work_date, work_date),
+            )
+        return result.rowcount == 1
+
+    def reserve_additional_entry(self, work_date: str, after_exit_time: str) -> bool:
+        # Identify the completed interval before clicking so an uncertain response
+        # cannot replay a second punch-in for that same interval.
+        with self.connection:
+            result = self.connection.execute(
+                "INSERT OR IGNORE INTO interval_entry_attempts VALUES (?, ?)",
+                (work_date, after_exit_time),
+            )
+        return result.rowcount == 1
+
+    def record_active_entry(self, work_date: str, entry_time: str, now: datetime) -> None:
+        # Preserve the first audit entry, but move the dashboard and scheduler to
+        # the newly opened interval and clear the previous interval's refresh timer.
+        stamp = now.isoformat()
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE daily_state SET entry_at = ?, active_entry_time = ?,
+                    latest_exit_at = NULL, updated_at = ?
+                WHERE work_date = ?
+                """,
+                (stamp, entry_time, stamp, work_date),
+            )
+
+    def observe_exit(self, work_date: str, exit_time: Optional[str], now: datetime) -> None:
+        # A manual punch updates the dashboard without restarting the refresh timer.
+        with self.connection:
+            self.connection.execute(
+                "UPDATE daily_state SET latest_exit_time = ?, updated_at = ? WHERE work_date = ?",
+                (exit_time, now.isoformat(), work_date),
+            )
+
+    def record_exit(self, work_date: str, exit_time: str, now: datetime) -> None:
+        stamp = now.isoformat()
+        self.connection.execute(
+            """
+            INSERT INTO daily_state(work_date, latest_exit_time, latest_exit_at, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(work_date) DO UPDATE SET
+                latest_exit_time = excluded.latest_exit_time,
+                latest_exit_at = excluded.latest_exit_at,
+                updated_at = excluded.updated_at
+            """,
+            (work_date, exit_time, stamp, stamp),
+        )
+        self.connection.commit()
+
+    def log(self, level: str, action: str, details: object, now: datetime) -> None:
+        self.connection.execute(
+            "INSERT INTO event_log(created_at, level, action, details) VALUES (?, ?, ?, ?)",
+            (now.isoformat(), level, action, json.dumps(details, ensure_ascii=False)),
+        )
+        self.connection.commit()
+
+    def close(self) -> None:
+        self.connection.close()
+

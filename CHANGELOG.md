@@ -1,0 +1,43 @@
+# Changelog
+
+## [1.3.2](https://github.com/Crebain-Intelligence/propertime-wifi/releases/tag/v1.3.2) — 2026-12-08
+
+- Setup asks for the project and task. New installations read the Mac’s time zone for the dashboard, reporting engine, and browser, with UTC as the fallback. Existing configurations keep their saved values.
+- Release builds package only the required Python dependencies and omit local installation records.
+
+## 1.3.1 — 2026-12-08
+
+- Fixed exit reporting when ProperTime shows one or more exits before the day's first entry. The app preserves those punches when closing and refreshing the work interval.
+
+## 1.3.0 — 2026-12-08
+
+- The app and clock menus can check the private GitHub releases, install a verified update, and relaunch. The app also checks for new versions on launch and once a day while running.
+
+## 1.2.0 — 2026-11-30
+
+- Added separate **Entry** and **Exit** controls to the dashboard for immediate manual updates. Entry starts another interval after a completed entry–exit pair, while Exit closes the open interval or replaces the latest exit using the automation’s task-row routine.
+
+## 1.1.4 — 2026-11-24
+
+- Automatic attendance reporting now runs in the background by default. Existing app installations adopt the new default on first launch after upgrading. Interactive sign-in and manual reporting still open a browser window.
+
+## 1.1.3 — 2026-11-24
+
+- Save one task row per worked interval on split days. Repair missing rows after a partial save and refresh only the latest interval’s exit and row.
+- Select the visible project and task, click the visible exit delete icon, and include ProperTime’s validation message on a rejected save.
+
+## 1.1.2 — 2026-11-24
+
+- The standard reporting page uses date and control identifiers across display languages. After **New line** opens, the app selects the configured assignment in that row.
+- Project and task appear as a compact summary until **Edit…** is selected. One **Setup** button opens the wizard while the dashboard keeps the Wi-Fi, account, and page-check status visible.
+
+## 1.1.1 — 2026-11-24
+
+- The three-step Setup Assistant captures the trigger Wi-Fi, signs in to ProperTime, checks the saved session, and configures reporting.
+- An expired session can renew through the prefilled ProperTime sign-in form. If interactive sign-in is required, reporting waits and resumes after verification.
+- The dashboard shows the selected network, today’s first entry, and the latest exit. **Open ProperTime** opens the reporting site for manual corrections.
+- On connection, the automation waits for Today’s punch history and reuses an existing entry. The default schedule reports the first exit after six hours and refreshes it and the configured task row every 15 minutes while connected.
+- The dashboard and clock menu can pause new attendance updates for the rest of the reporting day and resume them early.
+- A live clock in the macOS menu bar provides window, automation, login, and quit controls while the main window is hidden.
+- The app supports start at login, punch notifications, a local SQLite audit trail, diagnostic screenshots, and service logs.
+- The project includes build, test, packaging, and private GitHub release workflows.

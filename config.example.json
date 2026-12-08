@@ -1,0 +1,33 @@
+{
+  "enabled": false,
+  "target_ssid": "",
+  "target_network_id": "",
+  "timezone": "",
+  "propertime_url": "https://app.propertime.co.il/",
+  "project": "",
+  "task": "",
+  "client": "",
+  "first_exit_after_hours": 6,
+  "exit_refresh_minutes": 15,
+  "wifi_poll_seconds": 20,
+  "headless": true,
+  "notify_on_success": true,
+  "ui": {
+    "today": "",
+    "enter": "",
+    "exit": "",
+    "add_row": "",
+    "save": "",
+    "delete_exit": "",
+    "task_row": "",
+    "delete_task_row": "",
+    "entry_time": "",
+    "exit_time": "",
+    "client_field": "",
+    "project_field": "",
+    "task_field": "",
+    "task_start_field": "",
+    "task_end_field": ""
+  }
+}
+
