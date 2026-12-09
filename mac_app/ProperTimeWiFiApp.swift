@@ -781,6 +781,40 @@ struct StatusPill: View {
     }
 }
 
+struct TodayTimesRow: View {
+    let attendance: AttendanceSummary
+    let openProperTime: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16) {
+            timeField("Entry", time: attendance.entry, placeholder: "—")
+            timeField("Latest exit", time: attendance.exit, placeholder: "")
+            Spacer(minLength: 0)
+            Button("Open ProperTime", action: openProperTime)
+                .help("Open the reporting site in your default browser for manual changes.")
+        }
+    }
+
+    private func timeField(_ label: String, time: String?, placeholder: String) -> some View {
+        let value = attendance.unavailable ? "Unavailable" : time
+        return HStack(spacing: 6) {
+            Text(label)
+            Text(value ?? placeholder)
+                .monospacedDigit()
+                .padding(.horizontal, 6)
+                .frame(minWidth: 82, minHeight: 26)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5).strokeBorder(.secondary.opacity(0.45))
+                }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(value ?? "No time recorded"))
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: AppModel
 
@@ -790,13 +824,7 @@ struct ContentView: View {
                 header
                 GroupBox {
                     VStack(spacing: 12) {
-                        HStack(spacing: 24) {
-                            LabeledContent("Entry", value: model.attendance.entry ?? missingTime)
-                            Divider()
-                            LabeledContent("Latest exit", value: model.attendance.exit ?? (model.attendance.unavailable ? "Unavailable" : ""))
-                            Button("Open ProperTime") { model.openProperTime() }
-                                .help("Open the reporting site in your default browser for manual changes.")
-                        }
+                        TodayTimesRow(attendance: model.attendance, openProperTime: model.openProperTime)
                         Divider()
                         HStack {
                             Text("Manual update")
@@ -833,8 +861,6 @@ struct ContentView: View {
         }
         .frame(width: 600, height: 680)
     }
-
-    private var missingTime: String { model.attendance.unavailable ? "Unavailable" : "—" }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 14) {

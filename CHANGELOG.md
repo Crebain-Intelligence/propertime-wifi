@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.3
+
+- Entry and Latest exit each have a labeled time box in Today. The exit box stays visible and empty during an open interval.
+
 ## 1.4.2
 
 - Latest exit stays blank while the displayed entry is open. Closing that interval shows its exit time.
