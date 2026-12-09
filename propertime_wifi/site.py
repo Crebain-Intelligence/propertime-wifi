@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -81,16 +83,24 @@ class ProperTimeSite:
 
     def __enter__(self) -> "ProperTimeSite":
         self._playwright = sync_playwright().start()
-        self.context = self._playwright.chromium.launch_persistent_context(
-            str(self.profile_dir),
-            headless=self.config.headless,
-            channel="chromium",
-            viewport={"width": 1440, "height": 1000},
-            locale="he-IL",
-            timezone_id=str(self.config.reporting_timezone),
-        )
-        self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
-        self.page.set_default_timeout(15_000)
+        try:
+            if not Path(self._playwright.chromium.executable_path).is_file():
+                # A Sparkle update may have bundled a newer Chromium revision.
+                subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
+                               check=True, timeout=600, env=dict(os.environ, PLAYWRIGHT_SKIP_BROWSER_GC="1"))
+            self.context = self._playwright.chromium.launch_persistent_context(
+                str(self.profile_dir),
+                headless=self.config.headless,
+                channel="chromium",
+                viewport={"width": 1440, "height": 1000},
+                locale="he-IL",
+                timezone_id=str(self.config.reporting_timezone),
+            )
+            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
+            self.page.set_default_timeout(15_000)
+        except Exception:
+            self._playwright.stop()
+            raise
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

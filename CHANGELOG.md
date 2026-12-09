@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.3](https://github.com/Crebain-Intelligence/propertime-wifi/releases/tag/v1.3.3) — 2026-12-09
+
+- The app and clock menus now use Sparkle to check for signed updates. Starting with this version, updates download directly from the public release feed without a GitHub login. Version 1.3.2 can install this release using its existing updater.
+
 ## [1.3.2](https://github.com/Crebain-Intelligence/propertime-wifi/releases/tag/v1.3.2) — 2026-12-08
 
 - Setup asks for the project and task. New installations read the Mac’s time zone for the dashboard, reporting engine, and browser, with UTC as the fallback. Existing configurations keep their saved values.

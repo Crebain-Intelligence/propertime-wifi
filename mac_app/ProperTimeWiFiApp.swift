@@ -127,9 +127,8 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     }
 
     @Published var startAtLogin = true
-    @Published var checkingForUpdate = false
+    @Published var canCheckForUpdates = false
     @Published var installingUpdate = false
-    @Published var availableVersion: String?
     @Published var isBusy = false
     @Published var pageCheck: PageCheck = .idle
     @Published var showingSetup = false
@@ -137,11 +136,11 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
 
     private var config: ConfigDocument?
     private var statusTimer: Timer?
-    private var updateTimer: Timer?
+    lazy var updates = AppUpdates(model: self)
     private weak var mainWindow: NSWindow?
     private var clock: StatusClock?
 
-    private var supportDirectory: URL {
+    var supportDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/ProperTimeWiFi", isDirectory: true)
     }
@@ -183,10 +182,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
             defaults.set(networkConfigured && loggedIn, forKey: "setupFinished")
         }
         showingSetup = !defaults.bool(forKey: "setupFinished") && !serviceRunning
-        checkForUpdate(automatic: true)
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { [weak self] _ in
-            self?.checkForUpdate(automatic: true)
-        }
+        resumeServiceAfterUpdate()
         statusTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
@@ -194,7 +190,10 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
 
     func attachMainWindow(_ window: NSWindow) {
         guard mainWindow !== window else { return }
-        if clock == nil { clock = StatusClock(model: self) }
+        if clock == nil {
+            clock = StatusClock(model: self)
+            updates.start()
+        }
         mainWindow = window
         window.delegate = self
     }
@@ -226,7 +225,6 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
 
     deinit {
         statusTimer?.invalidate()
-        updateTimer?.invalidate()
     }
 
     func captureCurrentNetwork() {
@@ -587,6 +585,35 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         } catch {
             isBusy = false
             completion(false, error.localizedDescription)
+        }
+    }
+
+    private let resumeKey = "resumeServiceAfterAppUpdate"
+
+    func stopServiceForUpdate() throws {
+        guard (NSDictionary(contentsOf: launchAgentURL)?["WorkingDirectory"] as? String) == engineURL.path else { return }
+        let tool = URL(fileURLWithPath: "/bin/launchctl")
+        let job = "gui/\(getuid())/\(serviceLabel)"
+        guard runSync(executable: tool, arguments: ["print", job]).status == 0 else { return }
+        UserDefaults.standard.set(Bundle.main.bundlePath, forKey: resumeKey)
+        let result = runSync(executable: tool, arguments: ["bootout", job])
+        if result.status != 0 {
+            throw NSError(domain: "ProperTimeWiFi", code: Int(result.status), userInfo: [
+                NSLocalizedDescriptionKey: clean(result.output, fallback: "Could not stop the attendance service for the update.")
+            ])
+        }
+    }
+
+    func resumeServiceAfterUpdate() {
+        guard UserDefaults.standard.string(forKey: resumeKey) == Bundle.main.bundlePath else { return }
+        do {
+            let tool = URL(fileURLWithPath: "/bin/launchctl")
+            if runSync(executable: tool, arguments: ["print", "gui/\(getuid())/\(serviceLabel)"]).status != 0 {
+                try installLaunchAgent()
+            }
+            UserDefaults.standard.removeObject(forKey: resumeKey)
+        } catch {
+            message = "Could not restart attendance after the update: \(error.localizedDescription)"
         }
     }
 
@@ -995,7 +1022,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model?.installingUpdate == true ? .terminateCancel : .terminateNow
+        model?.updates.prepareForTermination() ?? .terminateNow
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1031,8 +1058,8 @@ struct ProperTimeWiFiApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button(model.updateMenuTitle) { model.checkForUpdate() }
-                    .disabled(model.isBusy || model.checkingForUpdate || model.installingUpdate)
+                Button("Check for Updates…") { model.updates.check() }
+                    .disabled(model.isBusy || !model.canCheckForUpdates || model.installingUpdate)
             }
         }
 

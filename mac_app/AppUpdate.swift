@@ -1,94 +1,68 @@
 import AppKit
-import Foundation
+import Darwin
+import Sparkle
 
-extension AppModel {
-    var updateMenuTitle: String {
-        if installingUpdate { return "Installing Update…" }
-        if checkingForUpdate { return "Checking for Updates…" }
-        if let availableVersion { return "Update to \(availableVersion)…" }
-        return "Check for Updates…"
-    }
+final class AppUpdates: NSObject, SPUUpdaterDelegate {
+    private weak var model: AppModel?
+    private var controller: SPUStandardUpdaterController?
+    private var observation: NSKeyValueObservation?
+    private var updatePending = false
+    private var browserLock: Int32 = -1
 
-    func checkForUpdate(automatic: Bool = false) {
-        guard !checkingForUpdate, !installingUpdate else { return }
-        checkingForUpdate = true
-        runUpdater("check") { success, output in
-            self.checkingForUpdate = false
-            guard success else {
-                if !automatic { self.updateAlert("Couldn’t check for updates", output) }
-                return
-            }
-            self.availableVersion = output.isEmpty ? nil : output
-            guard !automatic else { return }
-            guard !output.isEmpty else {
-                self.updateAlert("You’re up to date", "ProperTime Wi-Fi \(self.installedVersion) is installed.")
-                return
-            }
-            let alert = NSAlert()
-            alert.messageText = "Install ProperTime Wi-Fi \(output)?"
-            alert.informativeText = "The app will download the update and reopen. Your settings and attendance history will be kept."
-            alert.addButton(withTitle: "Install and Relaunch")
-            alert.addButton(withTitle: "Later")
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn {
-                self.installUpdate(output)
-            }
+    init(model: AppModel) { self.model = model }
+
+    func start() {
+        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        self.controller = controller
+        observation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
+            self?.model?.canCheckForUpdates = updater.canCheckForUpdates
         }
     }
 
-    private var installedVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-    }
-
-    private func installUpdate(_ version: String) {
-        guard !isBusy else {
-            updateAlert("An action is in progress", "Finish the current action, then check for updates again.")
-            return
-        }
-        installingUpdate = true
-        message = "Installing ProperTime Wi-Fi \(version)…"
-        runUpdater("install", arguments: [version]) { success, output in
-            self.installingUpdate = false
-            if success {
-                NSApp.terminate(nil)
-            } else {
-                self.message = "Update could not be installed."
-                self.updateAlert(self.message, output)
-            }
-        }
-    }
-
-    private func updateAlert(_ title: String, _ detail: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
+    func check() {
         NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        controller?.checkForUpdates(nil)
     }
 
-    private func runUpdater(_ command: String, arguments: [String] = [],
-                            completion: @escaping (Bool, String) -> Void) {
-        guard let script = Bundle.main.url(forResource: "updater", withExtension: "py") else {
-            completion(false, "The update helper is missing. Reinstall the app from GitHub Releases.")
-            return
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        updatePending = true
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock: @escaping () -> Void) -> Bool {
+        updatePending = true
+        return false
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        updatePending = false
+        if browserLock >= 0 { close(browserLock); browserLock = -1 }
+        model?.installingUpdate = false
+        model?.resumeServiceAfterUpdate()
+    }
+
+    func prepareForTermination() -> NSApplication.TerminateReply {
+        guard updatePending, let model else { return .terminateNow }
+        // Keep the lock through process exit so a report cannot start during the handoff.
+        let lock = open(model.supportDirectory.appendingPathComponent("browser.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lock >= 0, !model.isBusy, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            if lock >= 0 { close(lock) }
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t pause attendance for the update"
+            alert.informativeText = "Finish any reporting or sign-in in progress, then retry the update."
+            alert.runModal()
+            return .terminateCancel
         }
-        let args = ["-I", script.path, command, Bundle.main.bundlePath, installedVersion] + arguments
-        DispatchQueue.global(qos: .utility).async {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            process.arguments = args
-            process.standardOutput = output
-            process.standardError = output
-            do {
-                try process.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                DispatchQueue.main.async { completion(process.terminationStatus == 0, result) }
-            } catch {
-                DispatchQueue.main.async { completion(false, error.localizedDescription) }
-            }
+        do {
+            try model.stopServiceForUpdate()
+            browserLock = lock
+            model.installingUpdate = true
+            return .terminateNow
+        } catch {
+            close(lock)
+            model.resumeServiceAfterUpdate()
+            NSAlert(error: error).runModal()
+            return .terminateCancel
         }
     }
 }

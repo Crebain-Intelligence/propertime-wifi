@@ -24,7 +24,7 @@ On ProperTime’s standard daily page, the app uses the selected date and the un
 
 ## Install on a Mac
 
-1. On an Apple silicon Mac running macOS 13.5 or newer, sign in to GitHub with an account that has access to this private repository. Download the attached `ProperTime-WiFi-<version>.zip` from the [latest release](https://github.com/Crebain-Intelligence/propertime-wifi/releases/latest).
+1. On an Apple silicon Mac running macOS 13.5 or newer, download the attached `ProperTime-WiFi-<version>.zip` from the [latest release](https://github.com/Crebain-Intelligence/propertime-wifi/releases/latest).
 2. Double-click the ZIP in Finder and drag **ProperTime Wi-Fi.app** into **Applications**.
 3. The app uses Apple’s command-line Python. In Terminal, run `/usr/bin/python3 --version`. If macOS prompts you to install the Command Line Tools, complete the installation, then repeat the command. It should print Python 3.9 or newer.
 4. Install the Chromium version that matches the app. Run this command in Terminal under the same Mac account that will run the automation. You can run it again after an app update.
@@ -39,9 +39,9 @@ Automatic reporting runs in the background. **Sign In** opens the sign-in window
 
 ## Update the app
 
-Version 1.2.0 and earlier require one manual upgrade. Download the latest app from the [releases page](https://github.com/Crebain-Intelligence/propertime-wifi/releases/latest) and replace your copy of the app. For subsequent updates, install GitHub CLI and run `gh auth login --hostname github.com` once using an account with read access to this repository. [GitHub CLI installation](https://cli.github.com/)
+In 1.3.2, choose **Check for Updates…** to install 1.3.3. That last update uses the GitHub CLI and its existing login. If the CLI is unavailable, or if you have 1.2.0 or earlier, download the ZIP from the [latest release](https://github.com/Crebain-Intelligence/propertime-wifi/releases/latest) and replace the app in Applications.
 
-ProperTime Wi-Fi checks on launch and once a day while running. When a release is available, the app menu and the menu-bar clock show **Update to …**. You can also choose **Check for Updates…** at any time. Choose **Install and Relaunch** to download and verify the release. If the update needs a newer Chromium revision, the app downloads it before installing. Your account, settings, and attendance history stay in place. A running automation service restarts with the new version. If reporting or sign-in is underway, let it finish and retry the update.
+Starting with 1.3.3, Sparkle checks the public feed daily and verifies the signed feed and update package. Choose **Check for Updates…** from the app or clock menu to check immediately. No GitHub login is needed. Settings and attendance history survive the upgrade. Finish active reporting or sign-in before restarting.
 
 ## First-time setup
 
@@ -137,7 +137,7 @@ The native app is recommended, but the engine also exposes:
 
 ## Releases
 
-The project follows [Semantic Versioning](https://semver.org/). Update `VERSION` and `CHANGELOG.md`, commit the change, and push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow tests, builds, packages, and publishes the app archive.
+The project follows [Semantic Versioning](https://semver.org/). Update `VERSION` and `CHANGELOG.md`, commit the change, and push a matching `vMAJOR.MINOR.PATCH` tag. The tag workflow validates the build. On the release Mac with the app’s Sparkle key in the login Keychain (account `ProperTimeWiFi`), run `make signed-release` from the tagged source. This builds the app and verifies the signed ZIP and appcast. Create a draft GitHub release, attach both `dist/ProperTime-WiFi-<version>.zip` and `dist/appcast.xml`, then publish it as the latest stable release. The ZIP filename is also required by 1.3.2 clients.
 
 See [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 

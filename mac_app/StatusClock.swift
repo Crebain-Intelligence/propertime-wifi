@@ -78,15 +78,15 @@ final class StatusClock: NSObject, NSMenuDelegate {
         _ = add(model.pauseButtonTitle, #selector(togglePause))
         add("Start at Login", #selector(toggleLogin)).state = model.startAtLogin ? .on : .off
         menu.addItem(.separator())
-        add(model.updateMenuTitle, #selector(checkForUpdates))
-            .isEnabled = !model.isBusy && !model.checkingForUpdate && !model.installingUpdate
+        add("Check for Updates…", #selector(checkForUpdates))
+            .isEnabled = !model.isBusy && model.canCheckForUpdates && !model.installingUpdate
         _ = add("Quit", #selector(quit))
         if model.installingUpdate {
             for item in menu.items { item.isEnabled = false }
         }
     }
 
-    @objc private func checkForUpdates() { model.checkForUpdate() }
+    @objc private func checkForUpdates() { model.updates.check() }
     @objc private func openWindow() { model.showMainWindow() }
     @objc private func toggleService() {
         if model.serviceRunning { model.stopAutomation() }

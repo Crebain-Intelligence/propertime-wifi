@@ -11,6 +11,9 @@ PYTHON="$ENGINE_ROOT/.venv/bin/python"
 BUILD_WORK="$(mktemp -d)"
 trap 'rm -rf "$BUILD_WORK"' EXIT
 
+SDK="$BUILD_WORK/sparkle"
+"$ENGINE_ROOT/scripts/prepare-sparkle.sh" "$SDK"
+
 rm -rf "$APP_PATH"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources/engine"
 
@@ -18,6 +21,7 @@ MINIMUM_MACOS="$(plutil -extract LSMinimumSystemVersion raw "$SOURCE_ROOT/Info.p
 xcrun swiftc \
   -target "$(uname -m)-apple-macosx$MINIMUM_MACOS" \
   -swift-version 5 \
+  -F "$SDK" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -framework SwiftUI \
   -framework AppKit \
   -framework UserNotifications \
@@ -28,10 +32,12 @@ xcrun swiftc \
   "$SOURCE_ROOT/SetupAssistant.swift" \
   "$SOURCE_ROOT/ProperTimeWiFiApp.swift"
 
-cp "$SOURCE_ROOT/updater.py" "$CONTENTS/Resources/updater.py"
+mkdir -p "$CONTENTS/Frameworks"
+ditto "$SDK/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
+cp "$SDK/LICENSE" "$CONTENTS/Resources/Sparkle-LICENSE.txt"
 cp "$SOURCE_ROOT/Info.plist" "$CONTENTS/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$CONTENTS/Info.plist"
-plutil -replace CFBundleVersion -string "${VERSION//./}" "$CONTENTS/Info.plist"
+plutil -replace CFBundleVersion -string "$VERSION" "$CONTENTS/Info.plist"
 cp "$ENGINE_ROOT/config.example.json" "$CONTENTS/Resources/engine/config.example.json"
 cp "$ENGINE_ROOT/requirements.txt" "$CONTENTS/Resources/engine/requirements.txt"
 rsync -a --prune-empty-dirs --include '*/' --include '*.py' --exclude '*' \
