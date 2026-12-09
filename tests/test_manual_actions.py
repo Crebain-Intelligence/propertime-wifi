@@ -65,7 +65,7 @@ class ManualActionTests(unittest.TestCase):
         self.assertEqual(state.entry_time, "07:30")
         self.assertEqual(state.active_entry_time, "10:30")
         self.assertEqual(datetime.fromisoformat(state.entry_at).strftime("%H:%M"), "10:30")
-        self.assertEqual(state.latest_exit_time, "09:01")
+        self.assertIsNone(state.latest_exit_time)
         self.assertIsNone(state.latest_exit_at)
 
     def test_manual_entry_does_not_duplicate_an_open_interval(self):
@@ -79,8 +79,24 @@ class ManualActionTests(unittest.TestCase):
         self.site.add_entry.assert_not_called()
         state = self.store.get_day(self.day)
         self.assertEqual(state.active_entry_time, "10:15")
+        self.assertIsNone(state.latest_exit_time)
         self.assertEqual(datetime.fromisoformat(state.entry_at).strftime("%H:%M"), "10:15")
         self.assertIsNone(state.latest_exit_at)
+
+    def test_reconcile_removes_cached_exit_after_an_open_interval_is_verified(self):
+        self.store.record_entry(self.day, "07:30", self.now.replace(hour=7, minute=30))
+        self.store.record_active_entry(self.day, "10:15", self.now.replace(minute=15))
+        self.store.observe_exit(self.day, "10:20", self.now)
+        punches = DailyPunches(["07:30", "10:15"], ["09:01"])
+        main.reconcile_intervals(self.config, self.store, self.site, self.now, punches)
+        self.assertIsNone(self.store.get_day(self.day).latest_exit_time)
+
+    def test_reconcile_displays_both_times_from_latest_completed_interval(self):
+        punches = DailyPunches(["07:30", "10:15"], ["09:01", "10:25"])
+        main.reconcile_intervals(self.config, self.store, self.site, self.now, punches)
+        state = self.store.get_day(self.day)
+        self.assertEqual((state.active_entry_time, state.latest_exit_time), ("10:15", "10:25"))
+        self.assertEqual(state.entry_time, "07:30")
 
     def test_manual_exit_requires_a_confirmed_entry(self):
         with self.assertRaisesRegex(SiteError, "Record or confirm"):

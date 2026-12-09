@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2
+
+- Latest exit stays blank while the displayed entry is open. Closing that interval shows its exit time.
+
 ## 1.4.1
 
 - Start Automation now checks the latest interval on Today. It can punch in again after a completed interval and uses an existing open entry for scheduling. A temporary failure reading Today is retried on the trigger Wi-Fi.

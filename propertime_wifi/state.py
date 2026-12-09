@@ -137,18 +137,18 @@ class StateStore:
             )
         return result.rowcount == 1
 
-    def record_active_entry(self, work_date: str, entry_time: str, now: datetime) -> None:
-        # Preserve the first audit entry, but move the dashboard and scheduler to
-        # the newly opened interval and clear the previous interval's refresh timer.
+    def record_active_entry(self, work_date: str, entry_time: str, now: datetime,
+                            *, exit_time: Optional[str] = None) -> None:
+        # Switch the displayed pair together and discard the old interval’s refresh timer.
         stamp = now.isoformat()
         with self.connection:
             self.connection.execute(
                 """
                 UPDATE daily_state SET entry_at = ?, active_entry_time = ?,
-                    latest_exit_at = NULL, updated_at = ?
+                    latest_exit_time = ?, latest_exit_at = NULL, updated_at = ?
                 WHERE work_date = ?
                 """,
-                (stamp, entry_time, stamp, work_date),
+                (stamp, entry_time, exit_time, stamp, work_date),
             )
 
     def observe_exit(self, work_date: str, exit_time: Optional[str], now: datetime) -> None:

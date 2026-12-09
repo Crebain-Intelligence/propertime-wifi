@@ -85,8 +85,13 @@ struct AttendanceSummary: Equatable {
             defer { sqlite3_clear_bindings(statement) }
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                return Self(entry: sqlite3_column_text(statement, 0).map { String(cString: $0) },
-                            exit: sqlite3_column_text(statement, 1).map { String(cString: $0) })
+                let entry = sqlite3_column_text(statement, 0).map { String(cString: $0) }
+                let exit = sqlite3_column_text(statement, 1).map { String(cString: $0) }
+                // Older caches can retain the previous interval’s exit after a new entry.
+                guard let entry, let exit, exit.compare(entry, options: .numeric) == .orderedDescending else {
+                    return Self(entry: entry)
+                }
+                return Self(entry: entry, exit: exit)
             case SQLITE_DONE:
                 return Self()
             default:
@@ -788,7 +793,7 @@ struct ContentView: View {
                         HStack(spacing: 24) {
                             LabeledContent("Entry", value: model.attendance.entry ?? missingTime)
                             Divider()
-                            LabeledContent("Latest exit", value: model.attendance.exit ?? missingTime)
+                            LabeledContent("Latest exit", value: model.attendance.exit ?? (model.attendance.unavailable ? "Unavailable" : ""))
                             Button("Open ProperTime") { model.openProperTime() }
                                 .help("Open the reporting site in your default browser for manual changes.")
                         }

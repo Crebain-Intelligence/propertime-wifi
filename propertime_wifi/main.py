@@ -179,16 +179,12 @@ def reconcile_intervals(
     if not state.entry_time or not state.entry_at:
         store.record_entry(work_date, first_entry, time_today(first_entry, now))
         state = store.get_day(work_date)
-    observed_exit = max(punches.interval_exits, default=None)
-    if observed_exit != state.latest_exit_time:
-        store.observe_exit(work_date, observed_exit, now)
-
     latest_entry, latest_exit = intervals[-1]
-    if latest_exit is None:
-        if state.active_entry_time != latest_entry or state.latest_exit_at is not None:
-            store.record_active_entry(work_date, latest_entry, time_today(latest_entry, now))
-        return latest_entry, False
-    if reserve_additional is None:
+    if state.active_entry_time != latest_entry or (latest_exit is None and state.latest_exit_at is not None):
+        store.record_active_entry(work_date, latest_entry, time_today(latest_entry, now), exit_time=latest_exit)
+    elif state.latest_exit_time != latest_exit:
+        store.observe_exit(work_date, latest_exit, now)
+    if latest_exit is None or reserve_additional is None:
         return latest_entry, False
 
     entry = site.add_entry(punches, reserve_additional)
@@ -239,6 +235,10 @@ def manual_exit(config: Config, store: StateStore) -> None:
         try:
             site.open_today()
             entry_time, _ = ensure_entry(config, store, site, now)
+            punches = site.daily_punches()
+            if punches is not None and punches.entries:
+                entry_time, _ = reconcile_intervals(config, store, site, now, punches)
+                state = store.get_day(work_date)
             exit_time = replace_exit(
                 config,
                 store,
