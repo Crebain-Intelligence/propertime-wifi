@@ -26,6 +26,7 @@ xcrun swiftc \
   -framework AppKit \
   -framework UserNotifications \
   -o "$CONTENTS/MacOS/ProperTimeWiFi" \
+  "$SOURCE_ROOT/ReleaseNotes.swift" \
   "$SOURCE_ROOT/AppUpdate.swift" \
   "$SOURCE_ROOT/main.swift" \
   "$SOURCE_ROOT/StatusClock.swift" \
@@ -34,6 +35,7 @@ xcrun swiftc \
 
 mkdir -p "$CONTENTS/Frameworks"
 ditto "$SDK/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
+cp "$ENGINE_ROOT/CHANGELOG.md" "$CONTENTS/Resources/CHANGELOG.md"
 cp "$SDK/LICENSE" "$CONTENTS/Resources/Sparkle-LICENSE.txt"
 cp "$SOURCE_ROOT/Info.plist" "$CONTENTS/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$CONTENTS/Info.plist"

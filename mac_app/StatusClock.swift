@@ -78,6 +78,8 @@ final class StatusClock: NSObject, NSMenuDelegate {
         _ = add(model.pauseButtonTitle, #selector(togglePause))
         add("Start at Login", #selector(toggleLogin)).state = model.startAtLogin ? .on : .off
         menu.addItem(.separator())
+        add(ReleaseNotes.versionLabel, nil).isEnabled = false
+        _ = add("What’s New…", #selector(showReleaseNotes))
         add("Check for Updates…", #selector(checkForUpdates))
             .isEnabled = !model.isBusy && model.canCheckForUpdates && !model.installingUpdate
         _ = add("Quit", #selector(quit))
@@ -86,6 +88,7 @@ final class StatusClock: NSObject, NSMenuDelegate {
         }
     }
 
+    @objc private func showReleaseNotes() { model.showReleaseNotes() }
     @objc private func checkForUpdates() { model.updates.check() }
     @objc private func openWindow() { model.showMainWindow() }
     @objc private func toggleService() {

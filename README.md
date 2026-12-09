@@ -43,6 +43,8 @@ In 1.3.2, choose **Check for Updates…** to install 1.3.3. That last update use
 
 Starting with 1.3.3, Sparkle checks the public feed daily and verifies the signed feed and update package. Choose **Check for Updates…** from the app or clock menu to check immediately. No GitHub login is needed. Settings and attendance history survive the upgrade. Finish active reporting or sign-in before restarting.
 
+Find the installed version in **ProperTime Wi-Fi → About ProperTime Wi-Fi**. Starting in 1.4.0, the dashboard and menu-bar clock also show the version. Choose **What’s New…** from the dashboard, clock, or app menu to browse the bundled release notes.
+
 ## First-time setup
 
 On first launch the Setup Assistant opens at step 1. If you choose **Set Up Later**, reopen it from the main window with **Setup**, including while automation is running.

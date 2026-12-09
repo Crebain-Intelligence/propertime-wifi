@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- The dashboard and menu-bar clock show the installed version. Choose **What’s New…** from either one or from the app menu to read the release notes offline.
+
 ## [1.3.3](https://github.com/Crebain-Intelligence/propertime-wifi/releases/tag/v1.3.3) — 2026-12-09
 
 - The app and clock menus now use Sparkle to check for signed updates. Starting with this version, updates download directly from the public release feed without a GitHub login. Version 1.3.2 can install this release using its existing updater.

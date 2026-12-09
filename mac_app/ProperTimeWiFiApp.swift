@@ -131,6 +131,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     @Published var installingUpdate = false
     @Published var isBusy = false
     @Published var pageCheck: PageCheck = .idle
+    @Published var showingReleaseNotes = false
     @Published var showingSetup = false
     @Published var message = "Finish setup, then start the automation."
 
@@ -213,6 +214,11 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         mainWindow.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
         message = "Running from the menu bar."
+    }
+
+    func showReleaseNotes() {
+        showMainWindow()
+        showingReleaseNotes = true
     }
 
     func showMainWindow() {
@@ -830,6 +836,12 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("ProperTime Wi-Fi")
                     .font(.title2.weight(.semibold))
+                HStack(spacing: 8) {
+                    Text(ReleaseNotes.versionLabel).foregroundStyle(.secondary)
+                    Button("What’s New…") { model.showReleaseNotes() }
+                        .buttonStyle(.link)
+                }
+                .font(.callout)
                 Text("Automatic entry and continuously refreshed exit")
                     .foregroundStyle(.secondary)
             }
@@ -1050,6 +1062,7 @@ struct ProperTimeWiFiApp: App {
                 }
             }
             .disabled(model.installingUpdate)
+            .sheet(isPresented: $model.showingReleaseNotes) { ReleaseNotesView() }
             .background(WindowAccessor { window in
                 delegate.model = model
                 model.attachMainWindow(window)
@@ -1058,6 +1071,8 @@ struct ProperTimeWiFiApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(after: .appInfo) {
+                Button("What’s New…") { model.showReleaseNotes() }
+                    .disabled(model.installingUpdate)
                 Button("Check for Updates…") { model.updates.check() }
                     .disabled(model.isBusy || !model.canCheckForUpdates || model.installingUpdate)
             }
