@@ -32,6 +32,9 @@ class Config:
     notify_on_success: bool = True
     ui: Dict[str, str] = field(default_factory=dict)
 
+    # Set by the explicit Start Automation action; preserved across service restarts.
+    start_request: str = ""
+
     @property
     def reporting_timezone(self) -> tzinfo:
         try:

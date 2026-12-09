@@ -42,6 +42,7 @@ class StateStore:
                 action TEXT NOT NULL,
                 details TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS handled_starts (request TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS entry_attempts (work_date TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS interval_entry_attempts (
                 work_date TEXT NOT NULL,
@@ -94,9 +95,28 @@ class StateStore:
         )
         self.connection.commit()
 
-    def reserve_entry(self, work_date: str) -> bool:
-        # Commit before the browser click. A crash or lost response must not replay it.
+    def start_pending(self, request: str, work_date: str) -> bool:
+        if not request or not request.startswith(work_date + "/"):
+            return False
+        handled = self.connection.execute(
+            "SELECT 1 FROM handled_starts WHERE request = ?", (request,)
+        ).fetchone()
+        return handled is None
+
+    def _claim_start(self, request: str) -> bool:
+        return self.connection.execute(
+            "INSERT OR IGNORE INTO handled_starts VALUES (?)", (request,)
+        ).rowcount == 1
+
+    def finish_start(self, request: str) -> None:
         with self.connection:
+            self._claim_start(request)
+
+    def reserve_entry(self, work_date: str, *, start_request: str = "") -> bool:
+        # Commit the request and punch reservation together before the browser click.
+        with self.connection:
+            if start_request and not self._claim_start(start_request):
+                return False
             result = self.connection.execute(
                 """INSERT OR IGNORE INTO entry_attempts (work_date)
                    SELECT ? WHERE NOT EXISTS (
@@ -107,10 +127,10 @@ class StateStore:
             )
         return result.rowcount == 1
 
-    def reserve_additional_entry(self, work_date: str, after_exit_time: str) -> bool:
-        # Identify the completed interval before clicking so an uncertain response
-        # cannot replay a second punch-in for that same interval.
+    def reserve_additional_entry(self, work_date: str, after_exit_time: str, *, start_request: str = "") -> bool:
         with self.connection:
+            if start_request and not self._claim_start(start_request):
+                return False
             result = self.connection.execute(
                 "INSERT OR IGNORE INTO interval_entry_attempts VALUES (?, ?)",
                 (work_date, after_exit_time),

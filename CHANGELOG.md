@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Start Automation now checks the latest interval on Today. It can punch in again after a completed interval and uses an existing open entry for scheduling. A temporary failure reading Today is retried on the trigger Wi-Fi.
+
 ## 1.4.0
 
 - The dashboard and menu-bar clock show the installed version. Choose **What’s New…** from either one or from the app menu to read the release notes offline.

@@ -10,6 +10,7 @@ private let appLoginLabel = "com.local.propertime-wifi-ui"
 
 struct ConfigDocument: Codable {
     var enabled: Bool
+    var start_request: String?
     var target_ssid: String
     var target_network_id: String
     var timezone: String
@@ -437,6 +438,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         guard saveSettings() else { return }
         guard var updated = config else { return }
         updated.enabled = true
+        updated.start_request = reportingDate(timezone: updated.timezone) + "/" + UUID().uuidString
         updated.notify_on_success = notificationsEnabled
         do {
             try writeConfig(updated)
@@ -457,6 +459,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         )
         if var updated = config {
             updated.enabled = false
+            updated.start_request = nil
             try? writeConfig(updated)
             config = updated
         }

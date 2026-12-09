@@ -55,7 +55,7 @@ On first launch the Setup Assistant opens at step 1. If you choose **Set Up Late
 
 ### Start and verify
 
-Choose **Start Automation** when you’re ready to record real attendance. On the trigger network, the app checks Today and can punch in immediately. Look for **Running** in the main window. Verify **Trigger Wi-Fi**, **Entry**, and **Latest exit** against Today in ProperTime. A dash means the app has no saved time for that field today. **Logs…** opens the service logs if an update fails.
+Choose **Start Automation** when you’re ready to record real attendance. On the trigger network, Start Automation checks Today. On the standard reporting page it opens a new work interval if the previous one is closed, or keeps the existing open entry. If the page is temporarily unavailable, the service retries. The start request applies only to the reporting day on which you pressed Start. Look for **Running** in the main window. Verify **Trigger Wi-Fi**, **Entry**, and **Latest exit** against Today in ProperTime. A dash means the app has no saved time for that field today. **Logs…** opens the service logs if an update fails.
 
 Use **Entry** in **Today** to record an immediate punch-in. If the latest interval already has both an entry and exit, **Entry** starts another work interval; if an interval is still open, it confirms that entry without creating a duplicate. Use **Exit** to close the open interval, or to replace the latest exit when the interval is already closed, and run the same task-row update as the automation. These manual controls work whether the background automation is running, stopped, or paused. Only one update uses the dedicated reporting browser at a time.
 
