@@ -30,6 +30,14 @@ class ManualActionTests(unittest.TestCase):
         self.site = self.browser.return_value.__enter__.return_value
         self.site.daily_punches.return_value = None
 
+    def test_failed_screenshot_preserves_load_error_and_allows_later_entry(self):
+        self.site.open_today.side_effect = SiteError("ProperTime timed out loading the reporting page twice.")
+        self.site.screenshot.side_effect = RuntimeError("No page")
+        with self.assertLogs(level="ERROR"), self.assertRaisesRegex(SiteError, "timed out"):
+            main.manual_entry(self.config, self.store)
+        self.site.ensure_entry.assert_not_called()
+        self.assertTrue(self.store.reserve_entry(self.day))
+
     def test_manual_entry_records_a_new_entry_without_running_exit(self):
         self.site.ensure_entry.return_value = ("10:30", True)
 

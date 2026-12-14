@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
 from .config import Config, ConfigError
 from .notify import notify
 from .schedule import decide
@@ -196,6 +198,15 @@ def reconcile_intervals(
     return entry, True
 
 
+def log_manual_failure(store: StateStore, site: ProperTimeSite, action: str, exc: Exception, now: datetime) -> None:
+    details = {"error": str(exc)}
+    try:
+        details["screenshot"] = str(site.screenshot(f"manual-{action}-error"))
+    except Exception:
+        logging.exception("Could not capture manual %s failure", action)
+    store.log("error", f"manual_{action}_failed", details, now)
+
+
 def manual_entry(config: Config, store: StateStore) -> None:
     now = now_in(config)
     work_date = now.date().isoformat()
@@ -220,8 +231,7 @@ def manual_entry(config: Config, store: StateStore) -> None:
         except SignInRequired:
             raise
         except Exception as exc:
-            path = site.screenshot("manual-entry-error")
-            store.log("error", "manual_entry_failed", {"error": str(exc), "screenshot": str(path)}, now)
+            log_manual_failure(store, site, "entry", exc, now)
             raise
 
 
@@ -251,8 +261,7 @@ def manual_exit(config: Config, store: StateStore) -> None:
         except SignInRequired:
             raise
         except Exception as exc:
-            path = site.screenshot("manual-exit-error")
-            store.log("error", "manual_exit_failed", {"error": str(exc), "screenshot": str(path)}, now)
+            log_manual_failure(store, site, "exit", exc, now)
             raise
 
 
@@ -551,6 +560,11 @@ def main() -> int:
             except (SiteError, RuntimeError) as exc:
                 logging.error("%s", exc)
                 print(str(exc), flush=True)
+                return 2
+            except Exception as exc:
+                logging.exception("Failed to complete %s", args.command)
+                reason = "ProperTime timed out" if isinstance(exc, PlaywrightTimeout) else "Unexpected reporting error"
+                print(f"{reason}. Check Today in ProperTime before retrying. See Logs for details.", flush=True)
                 return 2
             finally:
                 store.close()

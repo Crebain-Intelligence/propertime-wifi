@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Callable, Iterable, List, NamedTuple, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import BrowserContext, Locator, Page, Playwright, TimeoutError as PlaywrightTimeout, sync_playwright
 
 from .config import Config
@@ -184,14 +186,36 @@ class ProperTimeSite:
             return False
         return not self._at_login()
 
+    def _load_reporting_page(self) -> None:
+        # Only retry navigation. A timed-out punch may already have been accepted.
+        for timeout in (15_000, 30_000):
+            try:
+                response = self._page().goto(
+                    self.config.propertime_url, wait_until="domcontentloaded", timeout=timeout
+                )
+            except PlaywrightTimeout as exc:
+                if timeout == 15_000:
+                    logging.warning("ProperTime page load timed out. Retrying once.")
+                    continue
+                raise SiteError(
+                    "ProperTime timed out loading the reporting page twice. Check your connection and try again."
+                ) from exc
+            except PlaywrightError as exc:
+                code = re.search(r"net::(ERR_[A-Z0-9_]+)", str(exc))
+                reason = f" ({code.group(1)})" if code else ""
+                raise SiteError(f"Could not load ProperTime{reason}. Check your connection and try again.") from exc
+            if response and response.status >= 400:
+                raise SiteError(f"ProperTime returned HTTP {response.status} loading the reporting page.")
+            return
+
     def open_today(self) -> None:
         page = self._page()
-        page.goto(self.config.propertime_url, wait_until="domcontentloaded")
+        self._load_reporting_page()
         page.wait_for_timeout(1500)
         if self._at_login() and self.session_file.is_file():
             cookies = json.loads(self.session_file.read_text(encoding="utf-8"))
             self.context.add_cookies(cookies)
-            page.goto(self.config.propertime_url, wait_until="domcontentloaded")
+            self._load_reporting_page()
         if self._at_login():
             if not self._renew_prefilled_login():
                 raise SignInRequired("ProperTime needs a fresh sign-in. Open the app and choose Sign In.")

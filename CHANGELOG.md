@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0
+
+- **Entry** and **Exit** now show progress and results beside the buttons. If an update fails, you can see the reason when available and open **Logs…** for details.
+- If the reporting page times out, the app retries loading it once with a longer timeout. It never repeats a punch as part of this retry.
+- **Trigger Wi-Fi** now shows whether your Mac is connected to the selected network. The indicator refreshes every four seconds.
+
 ## 1.4.3
 
 - Entry and Latest exit each have a labeled time box in Today. The exit box stays visible and empty during an open interval.

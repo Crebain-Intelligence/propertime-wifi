@@ -2,10 +2,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import unittest
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 from propertime_wifi.config import Config
 from propertime_wifi import main
 from propertime_wifi.site import ProperTimeSite, SiteError
@@ -89,3 +89,26 @@ class LoginSessionTests(unittest.TestCase):
                 browser.check_reporting_page()
                 self.assertTrue(browser.reporting_screen_visible())
                 self.assertTrue(browser.session_file.is_file())
+
+
+class ReportingNavigationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.site = ProperTimeSite(Config(enabled=False), Path(tmp.name), Path(tmp.name))
+        self.site.page = Mock()
+        self.site._at_login = Mock(return_value=False)
+        self.site._daily_toolbar_on_today = Mock(return_value=True)
+
+    def test_slow_page_retries_navigation_once(self):
+        goto = self.site.page.goto
+        goto.side_effect = [PlaywrightTimeout("Page.goto timeout"), None]
+        self.site.open_today()
+        self.assertEqual([call.kwargs["timeout"] for call in goto.call_args_list], [15000, 30000])
+
+    def test_persistent_timeout_explains_failure_before_punching(self):
+        self.site.page.goto.side_effect = PlaywrightTimeout("Page.goto timeout")
+        with self.assertRaisesRegex(SiteError, "timed out loading the reporting page twice"):
+            self.site.open_today()
+        self.assertEqual(self.site.page.goto.call_count, 2)
+        self.site._daily_toolbar_on_today.assert_not_called()

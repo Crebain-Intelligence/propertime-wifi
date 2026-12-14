@@ -101,6 +101,12 @@ struct AttendanceSummary: Equatable {
     }
 }
 
+enum ManualFeedback {
+    case busy(String)
+    case success(String)
+    case failure(String)
+}
+
 final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationManagerDelegate {
     @Published var editingAssignment = false
     @Published var project = ""
@@ -112,6 +118,8 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     @Published var firstExitHours = 6
     @Published var refreshMinutes = 15
     @Published var notificationsEnabled = true
+    @Published private(set) var manualFeedback: ManualFeedback?
+    @Published private(set) var triggerConnected: Bool?
     @Published var networkConfigured = false
     @Published private(set) var selectedNetworkName: String?
     @Published private(set) var networkNameHint = ""
@@ -271,9 +279,10 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         let saved = UserDefaults.standard.dictionary(forKey: "selectedNetworkDisplay")
         let cached = !id.isEmpty && saved?["profile"] as? String == id ? saved?["name"] as? String : nil
         selectedNetworkName = usableSSID(config.target_ssid) ?? cached
-        guard selectedNetworkName == nil, !id.isEmpty else { return }
+        guard networkConfigured else { triggerConnected = nil; return }
         guard let interface = CWWiFiClient.shared().interface(), let device = interface.interfaceName,
               let store = SCDynamicStoreCreate(nil, "ProperTime Wi-Fi" as CFString, nil, nil) else {
+            triggerConnected = nil
             networkNameHint = "Connect to the selected Wi-Fi to read its name."
             return
         }
@@ -281,11 +290,24 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
             let key = "State:/Network/Interface/\(device)/AirPort" as CFString
             return (SCDynamicStoreCopyValue(store, key) as? [String: Any])?["ProfileID"] as? String
         }
-        guard connectedProfile() == id else {
+        let profile = connectedProfile()
+        let targetName = usableSSID(config.target_ssid)
+        let currentName = (selectedNetworkName == nil || targetName != nil) ? usableSSID(interface.ssid()) : nil
+        if !interface.powerOn() || interface.wlanChannel() == nil {
+            triggerConnected = false
+        } else if (!id.isEmpty && profile == id) || (targetName != nil && currentName == targetName) {
+            triggerConnected = true
+        } else if (!id.isEmpty && profile != nil) || (targetName != nil && currentName != nil) {
+            triggerConnected = false
+        } else {
+            triggerConnected = nil
+        }
+        guard selectedNetworkName == nil, !id.isEmpty else { return }
+        guard profile == id else {
             networkNameHint = "Reconnect to the selected Wi-Fi to read its name."
             return
         }
-        if let name = usableSSID(interface.ssid()), connectedProfile() == id {
+        if let name = currentName, connectedProfile() == id {
             selectedNetworkName = name
             UserDefaults.standard.set(["profile": id, "name": name], forKey: "selectedNetworkDisplay")
         } else if locationManager?.authorizationStatus == .denied || locationManager?.authorizationStatus == .restricted {
@@ -329,42 +351,43 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     }
 
     func recordManualEntry() {
-        guard loggedIn else {
-            message = "Sign in to ProperTime before recording an entry."
-            return
-        }
-        guard saveSettings() else { return }
-        performEngineCommand("manual-entry", busyMessage: "Recording today’s entry…") { success, output in
-            self.refreshStatus()
-            self.message = self.clean(
-                output,
-                fallback: success ? "Entry update completed." : "Could not record today’s entry."
-            )
-        }
+        reportManually("Entry", command: "manual-entry", progress: "Recording today’s entry…")
     }
 
     func updateManualExit() {
-        guard loggedIn else {
-            message = "Sign in to ProperTime before updating the exit."
-            return
-        }
         guard attendance.entry != nil else {
-            message = "Record or confirm today’s entry before updating the exit."
+            manualFeedback = .failure("Exit failed. Record or confirm today’s entry first.")
             return
         }
-        guard saveSettings() else { return }
-        performEngineCommand("manual-exit", busyMessage: "Updating today’s exit and task row…") { success, output in
+        reportManually("Exit", command: "manual-exit", progress: "Updating today’s exit and task row…")
+    }
+
+    private func reportManually(_ action: String, command: String, progress: String) {
+        guard loggedIn else {
+            manualFeedback = .failure("\(action) failed. Sign in to ProperTime first.")
+            return
+        }
+        guard saveSettings() else {
+            manualFeedback = .failure("\(action) failed. \(message)")
+            return
+        }
+        manualFeedback = .busy(progress)
+        performEngineCommand(command, busyMessage: progress) { success, output in
             self.refreshStatus()
-            self.message = self.clean(
-                output,
-                fallback: success ? "Exit update completed." : "Could not update today’s exit."
-            )
+            let detail = self.clean(output, fallback: success
+                ? "\(action) update completed."
+                : "Check Today in ProperTime before retrying. See Logs for details.")
+            self.manualFeedback = success ? .success(detail) : .failure("\(action) failed. \(detail)")
+            self.message = ""
         }
     }
 
     @discardableResult
     func saveSettings() -> Bool {
-        guard var updated = config else { return false }
+        guard var updated = config else {
+            message = "Could not read settings. Check Advanced Config."
+            return false
+        }
         updated.project = project.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.task = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !updated.project.isEmpty, !updated.task.isEmpty else {
@@ -504,6 +527,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     }
 
     func refreshStatus() {
+        refreshNetworkName()
         if let config {
             let day = reportingDate(timezone: config.timezone)
             let paused = (try? String(contentsOf: pauseURL, encoding: .utf8)) == day
@@ -586,16 +610,18 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         process.environment = engineEnvironment()
         process.standardOutput = pipe
         process.standardError = pipe
-        process.terminationHandler = { [weak self] task in
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            DispatchQueue.main.async {
-                self?.isBusy = false
-                completion(task.terminationStatus == 0, output)
-            }
-        }
         do {
             try process.run()
+            // Drain while running so a long browser error cannot fill the pipe.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let output = String(decoding: data, as: UTF8.self)
+                DispatchQueue.main.async {
+                    self.isBusy = false
+                    completion(process.terminationStatus == 0, output)
+                }
+            }
         } catch {
             isBusy = false
             completion(false, error.localizedDescription)
@@ -837,6 +863,26 @@ struct ContentView: View {
                                 .disabled(model.isBusy || !model.loggedIn || model.attendance.entry == nil)
                                 .help("Close the open interval or replace its latest exit and task row.")
                         }
+                        if let feedback = model.manualFeedback {
+                            HStack(alignment: .firstTextBaseline) {
+                                switch feedback {
+                                case .busy(let text):
+                                    ProgressView().controlSize(.small)
+                                    Text(text)
+                                case .success(let text):
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                    Text(text)
+                                case .failure(let text):
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                    Text(text)
+                                    Spacer()
+                                    Button("Logs…") { model.openLogs() }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        }
                     }
                     .monospacedDigit()
                     .padding(.vertical, 4)
@@ -895,12 +941,19 @@ struct ContentView: View {
                     Label("Trigger Wi-Fi", systemImage: "wifi")
                     Spacer()
                     if let name = model.selectedNetworkName {
-                        Text(name).textSelection(.enabled)
+                        Text(name).lineLimit(1).textSelection(.enabled).help(name)
                     } else if model.networkConfigured {
                         Text("Name unavailable").foregroundStyle(.secondary)
                             .help(model.networkNameHint)
                     } else {
                         Text("None selected").foregroundStyle(.secondary)
+                    }
+                    if model.networkConfigured {
+                        StatusPill(
+                            active: model.triggerConnected == true,
+                            activeText: "Connected",
+                            inactiveText: model.triggerConnected == nil ? "Unknown" : "Not connected"
+                        ).fixedSize()
                     }
                 }
                 Divider()
