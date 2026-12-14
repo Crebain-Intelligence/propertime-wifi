@@ -109,11 +109,16 @@ enum ManualFeedback {
 
 final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationManagerDelegate {
     @Published var editingAssignment = false
-    @Published var project = ""
-    @Published var task = ""
+    @Published var assignment = AssignmentSelection()
+    @Published private(set) var assignmentError: String?
+    var project: String { config?.project ?? "" }
+    var task: String { config?.task ?? "" }
     var hasAssignment: Bool {
         !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var canSaveAssignment: Bool {
+        showingSetup || editingAssignment ? assignment.isValid : hasAssignment
     }
     @Published var firstExitHours = 6
     @Published var refreshMinutes = 15
@@ -350,6 +355,31 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         }
     }
 
+    func loadAssignments(refresh: Bool = false) {
+        guard !isBusy else { return }
+        let keepDraft = refresh && !assignment.project.isEmpty
+        let previousProject = keepDraft ? assignment.project : project
+        let previousTask = keepDraft ? assignment.task : task
+        assignment = AssignmentSelection()
+        assignmentError = nil
+        guard networkConfigured, loggedIn else {
+            assignmentError = "Open Setup to select Wi-Fi and sign in to ProperTime."
+            return
+        }
+        performEngineCommand("list-assignments", busyMessage: "Loading projects and tasks…") { success, output in
+            self.message = ""
+            // The shared engine pipe can include a navigation retry warning before the JSON.
+            let result = self.clean(output, fallback: "Could not load projects and tasks. Try again.")
+            guard success, let projects = try? JSONDecoder().decode(
+                [AssignmentSelection.Project].self, from: Data(result.utf8)
+            ), !projects.isEmpty else {
+                self.assignmentError = success ? "Could not read the project list. Try again." : result
+                return
+            }
+            self.assignment = AssignmentSelection(projects: projects, project: previousProject, task: previousTask)
+        }
+    }
+
     func recordManualEntry() {
         reportManually("Entry", command: "manual-entry", progress: "Recording today’s entry…")
     }
@@ -388,11 +418,13 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
             message = "Could not read settings. Check Advanced Config."
             return false
         }
-        updated.project = project.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.task = task.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !updated.project.isEmpty, !updated.task.isEmpty else {
-            message = "Enter a project and task to save your settings."
+        guard canSaveAssignment else {
+            message = "Choose a project and task to save your settings."
             return false
+        }
+        if showingSetup || editingAssignment {
+            updated.project = assignment.project
+            updated.task = assignment.task
         }
         updated.first_exit_after_hours = firstExitHours
         updated.exit_refresh_minutes = refreshMinutes
@@ -573,9 +605,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
             let data = try Data(contentsOf: configURL)
             let loaded = try JSONDecoder().decode(ConfigDocument.self, from: data)
             config = loaded
-            project = loaded.project
-            task = loaded.task
-            editingAssignment = project.isEmpty || task.isEmpty
+            editingAssignment = !hasAssignment
             firstExitHours = loaded.first_exit_after_hours
             refreshMinutes = loaded.exit_refresh_minutes
             notificationsEnabled = loaded.notify_on_success
@@ -857,10 +887,10 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("Entry") { model.recordManualEntry() }
-                                .disabled(model.isBusy || !model.loggedIn)
+                                .disabled(model.isBusy || !model.loggedIn || !model.canSaveAssignment)
                                 .help("Confirm an open entry or start a new interval after the latest exit.")
                             Button("Exit") { model.updateManualExit() }
-                                .disabled(model.isBusy || !model.loggedIn || model.attendance.entry == nil)
+                                .disabled(model.isBusy || !model.loggedIn || !model.canSaveAssignment || model.attendance.entry == nil)
                                 .help("Close the open interval or replace its latest exit and task row.")
                         }
                         if let feedback = model.manualFeedback {
@@ -1022,18 +1052,61 @@ struct ReportingSettings: View {
                 if inSetup || model.editingAssignment {
                     GridRow {
                         Text("Project")
-                        TextField("Project", text: $model.project)
+                        HStack {
+                            Picker("Project", selection: $model.assignment.project) {
+                                Text(model.isBusy && model.assignment.projects.isEmpty ? "Loading projects…" : "Choose a project")
+                                    .tag("").disabled(true)
+                                ForEach(model.assignment.projects, id: \.project) { item in
+                                    Text(item.project).tag(item.project)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 260, alignment: .leading)
+                            .help(model.assignment.project)
+                            .disabled(model.assignment.projects.isEmpty || model.isBusy)
+                            if model.isBusy && model.assignment.projects.isEmpty {
+                                ProgressView().controlSize(.small).accessibilityLabel("Loading projects and tasks")
+                            } else {
+                                Button { model.loadAssignments(refresh: true) } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                .help("Reload projects and tasks from ProperTime")
+                                .accessibilityLabel("Reload projects and tasks")
+                                .disabled(model.isBusy || !model.networkConfigured || !model.loggedIn)
+                            }
+                        }
+                        .onAppear { model.loadAssignments() }
                     }
                     GridRow {
                         Text("Task")
                         HStack {
-                            TextField("Task", text: $model.task)
+                            Picker("Task", selection: $model.assignment.task) {
+                                Text(taskPrompt).tag("").disabled(true)
+                                ForEach(model.assignment.tasks, id: \.self) { task in
+                                    Text(task).tag(task)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 260, alignment: .leading)
+                            .help(model.assignment.task)
+                            .disabled(model.assignment.tasks.isEmpty || model.isBusy)
                             if !inSetup {
+                                if model.hasAssignment {
+                                    Button("Cancel") { model.editingAssignment = false }
+                                }
                                 Button("Done") {
                                     if model.saveSettings() { model.editingAssignment = false }
                                 }
+                                .disabled(!model.assignment.isValid || model.isBusy)
                             }
                         }
+                    }
+                    if let error = model.assignmentError {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .gridCellColumns(2)
                     }
                 } else {
                     GridRow {
@@ -1041,7 +1114,10 @@ struct ReportingSettings: View {
                         HStack {
                             Text("\(model.project) / \(model.task)")
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help("\(model.project) / \(model.task)")
                             Button("Edit…") { model.editingAssignment = true }
+                                .disabled(model.isBusy)
                                 .accessibilityLabel("Edit project and task")
                         }
                     }
@@ -1072,18 +1148,22 @@ struct ReportingSettings: View {
                     )
                 }
             }
-            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 6)
         }
     }
 
+    private var taskPrompt: String {
+        if model.assignment.project.isEmpty { return "Choose a project first" }
+        return model.assignment.tasks.isEmpty ? "No tasks for this project" : "Choose a task"
+    }
 }
 
 extension ContentView {
     fileprivate var controls: some View {
         HStack {
             Button("Save Settings") { model.saveSettings() }
-                .disabled(model.isBusy)
+                .disabled(model.isBusy || !model.canSaveAssignment)
             Button("Advanced Config…") { model.openAdvancedConfig() }
             Button("Logs…") { model.openLogs() }
             Button("Hide to Menu Bar") { model.hideToMenuBar() }
@@ -1093,7 +1173,7 @@ extension ContentView {
             } else {
                 Button("Start Automation") { model.startAutomation() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy || !model.networkConfigured || !model.loggedIn)
+                    .disabled(model.isBusy || !model.networkConfigured || !model.loggedIn || !model.canSaveAssignment)
             }
         }
     }

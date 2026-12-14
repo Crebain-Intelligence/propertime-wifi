@@ -9,7 +9,7 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable, List, NamedTuple, Optional, Tuple
+from typing import Callable, Iterable, List, NamedTuple, Optional, Tuple, TypedDict
 from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
@@ -24,6 +24,11 @@ class SiteError(RuntimeError):
 
 class SignInRequired(SiteError):
     pass
+
+
+class ProjectOptions(TypedDict):
+    project: str
+    tasks: List[str]
 
 
 class DailyPunches(NamedTuple):
@@ -258,6 +263,58 @@ class ProperTimeSite:
             if control is not None and control.is_visible():
                 return
         raise SiteError("Reached ProperTime, but could not recognize the reporting page. Check the Today control in Advanced Config.")
+
+    def assignment_options(self) -> List[ProjectOptions]:
+        """Read Today's dependent menus without adding a line or touching attendance."""
+        page = self._page()
+        try:
+            # The toolbar can appear before the account's assignment data arrives.
+            page.wait_for_function("""() => {
+                const data = window.ClientsProjectsTasks;
+                return Array.isArray(data?.Clients) && Array.isArray(data.Projects)
+                    && Array.isArray(data.Tasks);
+            }""")
+            # Use ProperTime's own label, sorting, and filtering rules. A detached
+            # row also works on empty days when New line could prompt for a punch.
+            options = page.evaluate("""client => {
+                const row = document.createElement('div');
+                row.className = 'row';
+                row.innerHTML = `
+                    <input class="originalClientId" value="-1"><select class="clients"></select>
+                    <input class="originalProjectId" value="-1"><select class="projects"></select>
+                    <input class="originalTaskId" value="-1"><select class="tasks"></select>`;
+                const [clients, projects, tasks] = row.querySelectorAll('select');
+                const choices = select => Array.from(select.options).filter(o =>
+                    !o.matches(':disabled') && !o.hidden && o.value && o.value !== '-1' && o.text.trim());
+                if (window.defaultTaskTaskId && !window.isFuture) {
+                    row.querySelector('.originalClientId').value = window.defaultTaskClientId;
+                }
+                window.populateClients(clients);
+                if (client) {
+                    const matches = choices(clients).filter(o => o.text.trim().toLowerCase() === client.toLowerCase());
+                    if (matches.length !== 1) return null;
+                    clients.selectedIndex = matches[0].index;
+                    window.populateProjects(projects);
+                }
+                return choices(projects).map(option => {
+                    projects.selectedIndex = option.index;
+                    window.populateTasks(tasks);
+                    return {project: option.text.trim(), tasks: choices(tasks).map(o => o.text.trim())};
+                });
+            }""", self.config.client.strip())
+        except PlaywrightError as exc:
+            raise SiteError("Could not read the project and task menus. Check Today in ProperTime and retry.") from exc
+        if options is None:
+            raise SiteError("Check the client name in Advanced Config. ProperTime needs one matching client.")
+        if not options:
+            raise SiteError("No projects are available in ProperTime today.")
+        # Reporting selects by label, so ambiguous names cannot be saved safely.
+        def ambiguous(names: List[str]) -> bool:
+            return len({name.casefold() for name in names}) != len(names)
+
+        if ambiguous([item["project"] for item in options]) or any(ambiguous(item["tasks"]) for item in options):
+            raise SiteError("ProperTime returned duplicate names. Check the client and assignment names.")
+        return options
 
     def daily_punches(self) -> Optional[DailyPunches]:
         page = self._page()

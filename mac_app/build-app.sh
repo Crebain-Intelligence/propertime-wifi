@@ -27,6 +27,7 @@ xcrun swiftc \
   -framework UserNotifications \
   -o "$CONTENTS/MacOS/ProperTimeWiFi" \
   "$SOURCE_ROOT/ReleaseNotes.swift" \
+  "$SOURCE_ROOT/AssignmentSelection.swift" \
   "$SOURCE_ROOT/AppUpdate.swift" \
   "$SOURCE_ROOT/main.swift" \
   "$SOURCE_ROOT/StatusClock.swift" \

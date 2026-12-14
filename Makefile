@@ -5,6 +5,9 @@ bootstrap:
 
 test:
 	PYTHONPATH=. ./.venv/bin/python -m unittest discover -s tests -v
+	mkdir -p build
+	xcrun swiftc mac_app/AssignmentSelection.swift tests/AssignmentSelectionTests.swift -o build/test-assignment-selection
+	./build/test-assignment-selection
 
 lint:
 	./.venv/bin/python -m compileall -q propertime_wifi tests

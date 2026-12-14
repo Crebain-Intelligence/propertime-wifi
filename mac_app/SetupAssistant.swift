@@ -81,13 +81,13 @@ struct SetupAssistant: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(step == .network && !model.networkConfigured ||
                           step == .account && !model.loggedIn ||
-                          step == .reporting && !model.hasAssignment)
+                          step == .reporting && !model.assignment.isValid)
             }
         }
         .disabled(model.isBusy)
         .padding(26)
         .onAppear { model.refreshNetworkName() }
-        .frame(width: 600, height: 500)
+        .frame(width: 600, height: 560)
     }
 
     private func move(to next: Step) {

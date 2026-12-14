@@ -18,9 +18,9 @@ A macOS utility that reports ProperTime attendance when the computer connects to
 - Runs in the menu bar and can start automatically at login.
 - Stops safely on expired login, CAPTCHA, missing selectors, or unexpected page state.
 
-The six-hour delay and refresh interval are configurable. Under **Reporting**, choose **Edit…** next to **Project / task** to change the assignment.
+The six-hour delay and refresh interval are configurable. Under **Reporting**, choose **Edit…** next to **Project / task** to load the current choices from ProperTime. Choose a project, select one of its tasks, then choose **Done**. Changing the project clears the previous task. If a menu has just one option, the app selects it automatically. Use the refresh button beside **Project** to reload the menus, or **Cancel** to keep your saved assignment.
 
-On ProperTime’s standard daily page, the app uses the selected date and the underlying punch and row controls across display languages. It opens **New line** before selecting the configured project and task. Use the assignment names from your account. Custom layouts may require selectors in **Advanced Config…**.
+On ProperTime’s standard daily page, the app reads the menus without creating a row or recording a punch. It opens **New line** when reporting a worked interval. Custom layouts may require assignment names and selectors in **Advanced Config…**.
 
 ## Install on a Mac
 
@@ -51,7 +51,7 @@ On first launch the Setup Assistant opens at step 1. If you choose **Set Up Late
 
 1. **Choose your work Wi-Fi.** Connect the Mac to the network that should trigger reporting, then choose **Use Current Wi-Fi**. Confirm the name under **Selected Wi-Fi** and choose **Continue**. If the name is unavailable, choose **Show Wi-Fi Name** and allow location access when macOS asks.
 2. **Connect your ProperTime account.** Choose **Sign In** and log in in the browser window that opens. Back in the assistant, choose **Check ProperTime Page**. Look for **Connected · Today’s reporting page opened.** If the session has expired, choose **Sign In Again** and repeat the check. Choose **Continue**.
-3. **Review your reporting settings.** Enter the project and task names from your ProperTime account. The first exit defaults to **6 hours**, with updates every **15 minutes**. By default, reporting uses the Mac’s local time zone and falls back to UTC if it cannot read that zone. An existing explicit time zone in Advanced Config takes precedence. Choose your notification and start-at-login preferences, then **Finish Setup**.
+3. **Review your reporting settings.** Choose a **Project** to see its available tasks under **Task**. The assistant selects the project or task automatically when there’s only one choice. If the menus fail to load, check your connection or go **Back** to sign in again. The first exit defaults to **6 hours**, with updates every **15 minutes**. By default, reporting uses the Mac’s local time zone and falls back to UTC if it cannot read that zone. An existing explicit time zone in Advanced Config takes precedence. Choose your notification and start-at-login preferences, then **Finish Setup**.
 
 ### Start and verify
 

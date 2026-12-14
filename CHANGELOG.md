@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1
+
+- Setup and Reporting automatically select the project or task when its menu has only one choice.
+
+## 1.6.0
+
+- Setup and Reporting now load project and task menus from ProperTime. Choosing a project shows only its tasks. Use the refresh button to check for new assignments.
+
 ## 1.5.0
 
 - **Entry** and **Exit** now show progress and results beside the buttons. If an update fails, you can see the reason when available and open **Logs…** for details.

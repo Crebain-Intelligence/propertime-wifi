@@ -74,7 +74,8 @@ final class StatusClock: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         add(model.automationStatus, nil).isEnabled = false
         add(model.serviceRunning ? "Stop Automation" : "Start Automation", #selector(toggleService))
-            .isEnabled = model.serviceRunning || (model.networkConfigured && model.loggedIn)
+            .isEnabled = model.serviceRunning || (model.networkConfigured && model.loggedIn &&
+                !model.isBusy && !model.showingSetup && model.canSaveAssignment)
         _ = add(model.pauseButtonTitle, #selector(togglePause))
         add("Start at Login", #selector(toggleLogin)).state = model.startAtLogin ? .on : .off
         menu.addItem(.separator())

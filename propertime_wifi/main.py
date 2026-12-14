@@ -47,6 +47,7 @@ def parse_args() -> argparse.Namespace:
             "login-auto",
             "diagnose",
             "check-page",
+            "list-assignments",
             "network",
             "capture-network",
             "manual-entry",
@@ -520,7 +521,7 @@ def main() -> int:
             capture_network(args.config)
             return 0
         config = Config.load(args.config, require_assignment=args.command not in (
-            "login", "login-auto", "check-page", "diagnose",
+            "login", "login-auto", "check-page", "list-assignments", "diagnose",
         ))
         if args.command in ("login", "login-auto"):
             with browser_access():
@@ -530,11 +531,13 @@ def main() -> int:
             with browser_access():
                 diagnose(config)
             return 0
-        if args.command == "check-page":
+        if args.command in ("check-page", "list-assignments"):
             # Only visit Today; the user's interactive sign-in stays in the visible browser.
             try:
                 with browser_access(), ProperTimeSite(replace(config, headless=True), PROFILE_DIR, ARTIFACTS_DIR) as site:
                     site.check_reporting_page()
+                    if args.command == "list-assignments":
+                        print(json.dumps(site.assignment_options()))
             except SiteError as exc:
                 print(str(exc), flush=True)
                 return 2
