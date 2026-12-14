@@ -147,6 +147,12 @@ The project follows [Semantic Versioning](https://semver.org/). Update `VERSION`
 
 See [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 
+### Discord announcements
+
+Publishing a release or pre-release triggers **Announce release on Discord**. The announcement includes the version, release notes, the GitHub release page, and a direct download when the macOS ZIP is attached. Attach the ZIP before publishing. Drafts, tag pushes, and edits do not send announcements.
+
+The repository uses the Actions secret `DISCORD_RELEASE_WEBHOOK` and the Actions variable `DISCORD_RELEASE_CHANNEL_ID`. The workflow checks that the webhook points to the expected channel before sending. To verify the connection without posting, choose **Actions → Announce release on Discord → Run workflow** on main. The run summary previews the latest stable release. Rerunning an actual publication run sends the announcement again, so check the channel first.
+
 ## Limitations
 
 - The Mac must be awake and online when an update is due.

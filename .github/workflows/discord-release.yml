@@ -1,0 +1,92 @@
+name: Announce release on Discord
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch: {} # Preview the latest stable release without posting.
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Load the latest release for a manual preview
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/preview.json"
+
+      - name: Verify the Discord channel and announce published releases
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          CHANNEL_ID: ${{ vars.DISCORD_RELEASE_CHANNEL_ID }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          preview = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+          if preview:
+              release = json.loads((Path(os.environ["RUNNER_TEMP"]) / "preview.json").read_text())
+          elif event.get("action") == "published" and not event["release"]["draft"]:
+              release = event["release"]
+          else:
+              raise SystemExit("Expected a published release.")
+
+          tag = release["tag_name"]
+          title = f"ProperTime Wi-Fi {tag}" + (" (pre-release)" if release["prerelease"] else "")
+          notes = (release.get("body") or "").strip()
+          links = [f"[Release notes]({release['html_url']})"]
+          for asset in release.get("assets", []):
+              if asset["state"] == "uploaded" and re.fullmatch(r"ProperTime-WiFi-.+\.zip", asset["name"]):
+                  links.insert(0, f"[Download for macOS]({asset['browser_download_url']})")
+                  break
+          footer = " · ".join(links)
+          # Keep the download links intact when release notes exceed Discord's limit.
+          budget = 4096 - len(footer) - 2
+          if len(notes) > budget:
+              notes = notes[:budget - 1].rstrip() + "…"
+          embed = {
+              "title": title[:256],
+              "url": release["html_url"],
+              "description": (notes + "\n\n" + footer).strip(),
+              "color": 0x2878CE,
+          }
+          payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
+
+          webhook = os.environ["WEBHOOK"]
+          channel = os.environ["CHANNEL_ID"]
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/\d+/[\w.-]+", webhook) or not channel.isdigit():
+              raise SystemExit("Check DISCORD_RELEASE_WEBHOOK and DISCORD_RELEASE_CHANNEL_ID.")
+
+          def discord(data=None):
+              req = Request(webhook + "?wait=true", data=data, headers={
+                  "Content-Type": "application/json", "User-Agent": "ProperTime-WiFi-Releases/1.0"
+              })
+              try:
+                  with urlopen(req, timeout=20) as response:
+                      return json.load(response)
+              except HTTPError as exc:
+                  raise SystemExit(f"Discord {req.get_method()} failed (HTTP {exc.code}).") from None
+              except (URLError, TimeoutError, ValueError):
+                  raise SystemExit("Discord did not confirm the request. Check the channel before rerunning.") from None
+
+          if discord().get("channel_id") != channel:
+              raise SystemExit("Webhook destination does not match the configured announcements channel.")
+          if preview:
+              Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(
+                  f"## Preview only · channel verified\n\n### {embed['title']}\n\n{embed['description']}\n"
+              )
+          else:
+              message = discord(json.dumps(payload).encode())
+              if message.get("channel_id") != channel or not message.get("id"):
+                  raise SystemExit("Discord did not confirm delivery to the expected channel.")
+              print("Discord confirmed delivery.")
