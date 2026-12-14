@@ -18,9 +18,10 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from .config import Config, ConfigError
 from .notify import notify
+from .remote import OFFICE, WAIT, Planner, Step
 from .schedule import decide
 from .site import DailyPunches, ProperTimeSite, SignInRequired, SiteError
-from .state import StateStore
+from .state import DayState, Session, StateStore
 from .wifi import current_network, matches_target
 
 
@@ -135,7 +136,9 @@ def ensure_entry(
         state.entry_time, reserve or (lambda: store.reserve_entry(work_date))
     )
     if created or not state.entry_at:
-        store.record_entry(work_date, entry_time, time_today(entry_time, now_in(config)))
+        mode = "office" if reserve else "manual"
+        store.record_entry(work_date, entry_time, time_today(entry_time, now_in(config)),
+                           Session(mode, now.timestamp()))
     if created:
         store.log("info", "entry_created", {"time": entry_time}, now)
         logging.info("Created today's entry at %s", entry_time)
@@ -151,12 +154,13 @@ def replace_exit(
     now: datetime,
     entry_time: str,
     expect_existing_exit: bool,
+    session: Optional[Session] = None,
 ) -> str:
     work_date = now.date().isoformat()
     exit_time = site.replace_exit_and_task(
         entry_time, now, expect_existing_exit=expect_existing_exit
     )
-    store.record_exit(work_date, exit_time, now)
+    store.record_exit(work_date, exit_time, now, session)
     store.log(
         "info",
         "exit_and_task_replaced",
@@ -172,6 +176,7 @@ def replace_exit(
 def reconcile_intervals(
     config: Config, store: StateStore, site: ProperTimeSite, now: datetime,
     punches: DailyPunches, reserve_additional: Optional[Callable[[str], bool]] = None,
+    *, mode: str = "office",
 ) -> tuple[str, bool]:
     work_date = now.date().isoformat()
     intervals = punches.intervals()
@@ -180,7 +185,7 @@ def reconcile_intervals(
     if state.entry_time and first_entry != state.entry_time.zfill(5):
         raise SiteError("Today's entry differs from the saved time. Review the attendance record.")
     if not state.entry_time or not state.entry_at:
-        store.record_entry(work_date, first_entry, time_today(first_entry, now))
+        store.record_entry(work_date, first_entry, time_today(first_entry, now), Session(mode, now.timestamp()))
         state = store.get_day(work_date)
     latest_entry, latest_exit = intervals[-1]
     if state.active_entry_time != latest_entry or (latest_exit is None and state.latest_exit_at is not None):
@@ -191,7 +196,7 @@ def reconcile_intervals(
         return latest_entry, False
 
     entry = site.add_entry(punches, reserve_additional)
-    store.record_active_entry(work_date, entry, time_today(entry, now_in(config)))
+    store.record_active_entry(work_date, entry, time_today(entry, now_in(config)), Session(mode, now.timestamp()))
     store.log("info", "additional_entry_created", {"time": entry, "after_exit": latest_exit}, now)
     logging.info("Created an additional entry at %s", entry)
     if config.notify_on_success:
@@ -218,7 +223,7 @@ def manual_entry(config: Config, store: StateStore) -> None:
             if punches is not None and punches.entries:
                 entry_time, created = reconcile_intervals(
                     config, store, site, now, punches,
-                    lambda after_exit: store.reserve_additional_entry(work_date, after_exit),
+                    lambda after_exit: store.reserve_additional_entry(work_date, after_exit), mode="manual",
                 )
                 print(f"Additional entry recorded at {entry_time}." if created
                       else f"Entry is already open at {entry_time}.")
@@ -257,6 +262,7 @@ def manual_exit(config: Config, store: StateStore) -> None:
                 now,
                 entry_time,
                 expect_existing_exit=bool(state.latest_exit_at),
+                session=Session("done", now.timestamp()),
             )
             print(f"Exit and task row updated to {exit_time}.")
         except SignInRequired:
@@ -266,10 +272,98 @@ def manual_exit(config: Config, store: StateStore) -> None:
             raise
 
 
-def run_cycle(config: Config, store: StateStore, *, start_request: str = "") -> None:
+def run_transition(
+    config: Config, store: StateStore, site: ProperTimeSite, now: datetime,
+    day: DayState, step: Step,
+) -> None:
+    """Apply one planned transition under the reporting browser lock."""
+    date = day.work_date
+
+    def check_current() -> None:
+        if STOP or paused_on(date) or now_in(config).date() != now.date():
+            raise PauseRequested
+
+    check_current()
+    if step.action == "close":
+        if not day.active_entry_time:
+            raise SiteError("Cannot close an unconfirmed interval.")
+        exit_time = site.replace_exit_and_task(
+            day.active_entry_time, now, expect_existing_exit=False, finalize_only=True
+        )
+        confirmed = now_in(config)
+        store.record_exit(date, exit_time, confirmed, Session(step.target, confirmed.timestamp()))
+        store.log("info", "session_closed", {"mode": day.session.mode, "exit": exit_time}, confirmed)
+        if config.notify_on_success:
+            notify("ProperTime", f"Exit and task row recorded at {exit_time}")
+        return
+
+    punches = site.daily_punches()
+    if punches is None:
+        raise SiteError("Automatic split days require the standard ProperTime daily page.")
+    intervals = punches.intervals() if punches.entries or punches.exits else []
+
+    def reserve(after_exit: Optional[str] = None) -> bool:
+        # Loading Today can take long enough to switch networks or pause.
+        office = matches_target(current_network(), config.target_ssid, config.target_network_id)
+        if office != (step.target == "office"):
+            raise PauseRequested
+        check_current()
+        pending = Session("opening_" + step.target, now_in(config).timestamp())
+        if after_exit is None:
+            return store.reserve_entry(date, pending)
+        return store.reserve_additional_entry(date, after_exit, pending)
+
+    if day.entry_time:
+        if not intervals or intervals[0][0] != day.entry_time:
+            raise SiteError("Today's punch history changed before starting a new interval.")
+        previous = (day.active_entry_time, day.latest_exit_time)
+        if step.action == "recover":
+            if len(intervals) < 2 or intervals[-2] != previous or intervals[-1][1] is not None:
+                raise SiteError("An additional entry was attempted but is still unconfirmed.")
+            entry = intervals[-1][0]
+        else:
+            if intervals[-1] != previous or not day.latest_exit_time:
+                raise SiteError("The previous entry and exit no longer match ProperTime.")
+            site.reconcile_task_intervals(intervals)
+            entry = site.add_entry(punches, reserve)
+    elif intervals:
+        if len(intervals) != 1 or intervals[0][1] is not None:
+            # Never extend or append to a day completed outside the service.
+            store.change_session(day, Session("done", now.timestamp()))
+            return
+        entry = intervals[0][0]
+    elif step.action == "recover":
+        raise SiteError("A remote entry was attempted but is still unconfirmed.")
+    else:
+        entry, _ = site.ensure_entry(None, reserve)
+
+    confirmed = now_in(config)
+    entry_at = time_today(entry, confirmed)
+    since = confirmed.timestamp()
+    if step.action == "recover":
+        since = max(day.session.since, entry_at.timestamp())
+    elif intervals and not day.entry_time:
+        since = entry_at.timestamp()
+    session = Session(step.target, since)
+    if day.entry_time:
+        store.record_active_entry(date, entry, entry_at, session)
+    else:
+        store.record_entry(date, entry, entry_at, session)
+    if store.start_pending(config.start_request, date):
+        store.finish_start(config.start_request)
+    store.log("info", "session_started", {"mode": step.target, "entry": entry}, confirmed)
+    if config.notify_on_success:
+        notify("ProperTime", f"Entry confirmed at {entry}")
+
+
+def run_cycle(config: Config, store: StateStore, *, start_request: str = "",
+              step: Step = OFFICE, expected: Optional[DayState] = None) -> None:
     now = now_in(config)
     work_date = now.date().isoformat()
-    if paused_on(work_date):
+    state = store.get_day(work_date)
+    if STOP or paused_on(work_date) or (expected is not None and expected != state):
+        return
+    if step == OFFICE and state.session.mode not in ("office", "idle", "manual"):
         return
 
     if start_request and not store.start_pending(start_request, work_date):
@@ -285,6 +379,9 @@ def run_cycle(config: Config, store: StateStore, *, start_request: str = "") -> 
     with ProperTimeSite(config, PROFILE_DIR, ARTIFACTS_DIR) as site:
         try:
             site.open_today()
+            if step != OFFICE:
+                run_transition(config, store, site, now, state, step)
+                return
             entry_time, created = ensure_entry(config, store, site, now, reserve_entry)
             punches = site.daily_punches()
             if punches is not None and punches.entries:
@@ -299,14 +396,12 @@ def run_cycle(config: Config, store: StateStore, *, start_request: str = "") -> 
                              "recorded" if created else "confirmed existing", entry_time)
             state = store.get_day(work_date)
             decision = decide(
-                now,
-                parse_timestamp(state.entry_at),
-                parse_timestamp(state.latest_exit_at),
-                config.first_exit_after_hours,
-                config.exit_refresh_minutes,
+                now, parse_timestamp(state.entry_at), parse_timestamp(state.latest_exit_at),
+                config.first_exit_after_hours, config.exit_refresh_minutes,
             )
             logging.info("Decision: %s — %s", decision.action, decision.reason)
-            if decision.action == "exit" and not STOP and not paused_on(work_date):
+            if (decision.action == "exit" and not STOP and not paused_on(work_date)
+                    and now_in(config).date() == now.date()):
                 replace_exit(
                     config,
                     store,
@@ -330,6 +425,7 @@ def service_loop(config: Config, config_path: Optional[Path] = None) -> None:
     if not config.enabled:
         raise ConfigError("config.json has enabled=false; finish setup, then enable it")
     store = StateStore(STATE_DB)
+    planner = Planner()
     was_connected = False
     was_waiting_for_login = False
     last_attempt_at: Optional[float] = None
@@ -360,13 +456,6 @@ def service_loop(config: Config, config_path: Optional[Path] = None) -> None:
             now_mono = time.monotonic()
             retry_allowed = last_attempt_at is None or now_mono - last_attempt_at >= 60
             state = store.get_day(work_date)
-            decision = decide(
-                now,
-                parse_timestamp(state.entry_at),
-                parse_timestamp(state.latest_exit_at),
-                config.first_exit_after_hours,
-                config.exit_refresh_minutes,
-            )
             needs_login = LOGIN_REQUIRED.exists()
             login_restored = was_waiting_for_login and not needs_login
             new_connection = connected and (not was_connected or login_restored)
@@ -381,14 +470,24 @@ def service_loop(config: Config, config_path: Optional[Path] = None) -> None:
             if new_connection or resumed_on_new_day:
                 active_session_date = work_date
                 retry_date = work_date
-            entry_due_for_session = (
-                active_session_date == work_date and decision.action == "enter"
-            )
-            exit_due = decision.action == "exit"
-            should_run = connected and (retry_allowed or login_restored) and (
-                start_pending or retry_date == work_date or entry_due_for_session or exit_due
-            )
-            if should_run and not needs_login:
+            if paused_on(work_date):
+                planner.reset()
+                step = WAIT
+            else:
+                step = planner.poll(config, state, now, connected)
+            if step.update is not None:
+                store.change_session(state, step.update)
+                step = WAIT
+            if step == OFFICE:
+                decision = decide(
+                    now, parse_timestamp(state.entry_at), parse_timestamp(state.latest_exit_at),
+                    config.first_exit_after_hours, config.exit_refresh_minutes,
+                )
+                should_run = (start_pending or retry_date == work_date or decision.action == "exit"
+                              or (active_session_date == work_date and decision.action == "enter"))
+            else:
+                should_run = step != WAIT
+            if should_run and not needs_login and (retry_allowed or login_restored):
                 try:
                     if not paused_on(work_date):
                         with browser_access(wait=False) as available:
@@ -396,11 +495,14 @@ def service_loop(config: Config, config_path: Optional[Path] = None) -> None:
                                 time.sleep(config.wifi_poll_seconds)
                                 continue
                             last_attempt_at = now_mono
-                            if start_pending:
+                            if step != OFFICE:
+                                run_cycle(config, store, step=step, expected=state)
+                            elif start_pending:
                                 run_cycle(config, store, start_request=config.start_request)
                             else:
                                 run_cycle(config, store)
                             retry_date = None
+                            last_attempt_at = None
                 except SignInRequired as exc:
                     LOGIN_REQUIRED.touch()
                     LOGIN_MARKER.unlink(missing_ok=True)
@@ -411,7 +513,7 @@ def service_loop(config: Config, config_path: Optional[Path] = None) -> None:
                     retry_date = work_date
                     logging.exception("Automation cycle failed")
             if was_connected and not connected:
-                logging.info("Left target Wi-Fi; automation is paused")
+                logging.info("Left office Wi-Fi")
                 active_session_date = None
                 retry_date = None
             was_waiting_for_login = needs_login

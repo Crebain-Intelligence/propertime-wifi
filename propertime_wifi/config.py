@@ -35,6 +35,12 @@ class Config:
     # Set by the explicit Start Automation action; preserved across service restarts.
     start_request: str = ""
 
+    remote_enabled: bool = True
+    remote_hours: int = 9
+    remote_activity_minutes: int = 10
+    office_delay_minutes: int = 10
+    return_idle_minutes: int = 15
+
     @property
     def reporting_timezone(self) -> tzinfo:
         try:
@@ -70,6 +76,13 @@ class Config:
             raise ConfigError("exit_refresh_minutes must be positive")
         if config.wifi_poll_seconds < 5:
             raise ConfigError("wifi_poll_seconds must be at least 5")
+        if type(config.remote_enabled) is not bool:
+            raise ConfigError("remote_enabled must be true or false")
+        for name, maximum in (("remote_hours", 23), ("remote_activity_minutes", 60),
+                              ("office_delay_minutes", 60), ("return_idle_minutes", 120)):
+            value = getattr(config, name)
+            if type(value) is not int or not 1 <= value <= maximum:
+                raise ConfigError(f"{name} must be an integer from 1 to {maximum}")
         if require_assignment and (not config.project.strip() or not config.task.strip()):
             raise ConfigError("project and task are required")
         return config

@@ -20,6 +20,11 @@ struct ConfigDocument: Codable {
     var client: String
     var first_exit_after_hours: Int
     var exit_refresh_minutes: Int
+    var remote_enabled: Bool?
+    var remote_hours: Int?
+    var remote_activity_minutes: Int?
+    var office_delay_minutes: Int?
+    var return_idle_minutes: Int?
     var wifi_poll_seconds: Int
     var headless: Bool?
     var notify_on_success: Bool
@@ -50,13 +55,17 @@ private func reportingDate(timezone: String) -> String {
 struct AttendanceSummary: Equatable {
     var entry: String?
     var exit: String?
+    var mode: String?
     var unavailable = false
 
     static func today(in database: URL, day: String) -> Self {
         guard FileManager.default.fileExists(atPath: database.path) else { return Self() }
         var connection: OpaquePointer?
         defer { sqlite3_close(connection) }
-        guard sqlite3_open_v2(database.path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK
+        // SQLite may need to recreate WAL sidecars after the service stops.
+        // Open the existing database without CREATE and restrict all SQL to reads.
+        guard sqlite3_open_v2(database.path, &connection, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              sqlite3_exec(connection, "PRAGMA query_only = ON", nil, nil, nil) == SQLITE_OK
         else { return Self(unavailable: true) }
 
         let columns = "PRAGMA table_info(daily_state)"
@@ -73,7 +82,11 @@ struct AttendanceSummary: Equatable {
             }
         }
         let entryColumn = hasActiveEntry ? "COALESCE(active_entry_time, entry_time)" : "entry_time"
-        let query = "SELECT \(entryColumn), latest_exit_time FROM daily_state WHERE work_date = ?"
+        let hasSessions = sqlite3_table_column_metadata(connection, nil, "work_session", "mode",
+                                                         nil, nil, nil, nil, nil) == SQLITE_OK
+        let mode = hasSessions
+            ? "(SELECT mode FROM work_session WHERE work_date = daily_state.work_date)" : "NULL"
+        let query = "SELECT \(entryColumn), latest_exit_time, \(mode) FROM daily_state WHERE work_date = ?"
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK
@@ -87,11 +100,12 @@ struct AttendanceSummary: Equatable {
             case SQLITE_ROW:
                 let entry = sqlite3_column_text(statement, 0).map { String(cString: $0) }
                 let exit = sqlite3_column_text(statement, 1).map { String(cString: $0) }
+                let mode = sqlite3_column_text(statement, 2).map { String(cString: $0) }
                 // Older caches can retain the previous interval’s exit after a new entry.
                 guard let entry, let exit, exit.compare(entry, options: .numeric) == .orderedDescending else {
-                    return Self(entry: entry)
+                    return Self(entry: entry, mode: mode)
                 }
-                return Self(entry: entry, exit: exit)
+                return Self(entry: entry, exit: exit, mode: mode)
             case SQLITE_DONE:
                 return Self()
             default:
@@ -122,6 +136,27 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     }
     @Published var firstExitHours = 6
     @Published var refreshMinutes = 15
+    @Published var showRemoteSettings = false
+    @Published var remoteEnabled = true
+    @Published var remoteHours = 9
+    @Published var remoteActivityMinutes = 10
+    @Published var officeDelayMinutes = 10
+    @Published var returnIdleMinutes = 15
+
+    var reportingSummary: String {
+        switch attendance.mode {
+        case "remote": return "Remote work · One continuous session"
+        case "office": return "Office Wi-Fi · Automatic exit updates"
+        case "waiting": return "Waiting to start the office interval"
+        case "cancelled": return "Office entry cancelled · Wi-Fi disconnected"
+        case "away": return "Office interval complete"
+        case "return": return "Remote work after the office"
+        case "done": return "Reporting complete for today"
+        case "opening_remote", "opening_office", "opening_return": return "Confirming entry with ProperTime"
+        default: return remoteEnabled ? "Office Wi-Fi and remote activity" : "Office Wi-Fi only"
+        }
+    }
+
     @Published var notificationsEnabled = true
     @Published private(set) var manualFeedback: ManualFeedback?
     @Published private(set) var triggerConnected: Bool?
@@ -428,6 +463,11 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         }
         updated.first_exit_after_hours = firstExitHours
         updated.exit_refresh_minutes = refreshMinutes
+        updated.remote_enabled = remoteEnabled
+        updated.remote_hours = remoteHours
+        updated.remote_activity_minutes = remoteActivityMinutes
+        updated.office_delay_minutes = officeDelayMinutes
+        updated.return_idle_minutes = returnIdleMinutes
         updated.notify_on_success = notificationsEnabled
         do {
             try writeConfig(updated)
@@ -608,6 +648,11 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
             editingAssignment = !hasAssignment
             firstExitHours = loaded.first_exit_after_hours
             refreshMinutes = loaded.exit_refresh_minutes
+            remoteEnabled = loaded.remote_enabled ?? true
+            remoteHours = loaded.remote_hours ?? 9
+            remoteActivityMinutes = loaded.remote_activity_minutes ?? 10
+            officeDelayMinutes = loaded.office_delay_minutes ?? 10
+            returnIdleMinutes = loaded.return_idle_minutes ?? 15
             notificationsEnabled = loaded.notify_on_success
             networkConfigured = !loaded.target_network_id.isEmpty || !loaded.target_ssid.isEmpty
             refreshNetworkName()
@@ -952,7 +997,7 @@ struct ContentView: View {
                         .buttonStyle(.link)
                 }
                 .font(.callout)
-                Text("Automatic entry and continuously refreshed exit")
+                Text(model.reportingSummary)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -1046,6 +1091,29 @@ struct ReportingSettings: View {
     @ObservedObject var model: AppModel
     var inSetup = false
 
+    private var remoteSettings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Remote work").font(.headline)
+            Text("New remote entries start Sunday through Thursday, 06:00–22:00. The first session must fit before midnight.")
+                .foregroundStyle(.secondary)
+            Stepper("Start after \(model.remoteActivityMinutes) min of activity",
+                    value: $model.remoteActivityMinutes, in: 1...60)
+            Stepper("Finish after \(model.remoteHours) hours, including breaks",
+                    value: $model.remoteHours, in: 1...23)
+            Divider()
+            Text("Office Wi-Fi ends remote work immediately.").font(.callout)
+            Stepper("Wait \(model.officeDelayMinutes) min before office entry",
+                    value: $model.officeDelayMinutes, in: 1...60)
+            Stepper("End return trip after \(model.returnIdleMinutes) min idle",
+                    value: $model.returnIdleMinutes, in: 1...120)
+            Text(inSetup ? "Finish Setup to save changes." : "Choose Save Settings to apply changes.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .frame(width: 340, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(20)
+    }
+
     var body: some View {
         GroupBox("Reporting") {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
@@ -1123,11 +1191,19 @@ struct ReportingSettings: View {
                     }
                 }
                 GridRow {
-                    Text("First exit")
+                    Text("Remote work")
+                    HStack {
+                        Toggle("Detect Mac activity off office Wi-Fi", isOn: $model.remoteEnabled)
+                        Button("Timing…") { model.showRemoteSettings = true }
+                            .popover(isPresented: $model.showRemoteSettings) { remoteSettings }
+                    }
+                }
+                GridRow {
+                    Text("Office exit")
                     Stepper("After \(model.firstExitHours) hours", value: $model.firstExitHours, in: 1...24)
                 }
                 GridRow {
-                    Text("Exit updates")
+                    Text("Office updates")
                     Stepper("Every \(model.refreshMinutes) minutes", value: $model.refreshMinutes, in: 5...60, step: 5)
                 }
                 GridRow {

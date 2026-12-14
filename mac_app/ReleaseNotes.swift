@@ -21,6 +21,9 @@ struct ReleaseNotes {
                 releases.append(ReleaseNotes(heading: String(line.dropFirst(3))))
             } else if line.hasPrefix("- "), !releases.isEmpty {
                 releases[releases.count - 1].changes.append(String(line.dropFirst(2)))
+            } else if let dot = line.firstIndex(of: "."), Int(line[..<dot]) != nil,
+                      line[dot...].hasPrefix(". "), !releases.isEmpty {
+                releases[releases.count - 1].changes.append(String(line[dot...].dropFirst(2)))
             } else if line.first?.isWhitespace == true, let last = releases.last?.changes.indices.last {
                 releases[releases.count - 1].changes[last] += " " + line.trimmingCharacters(in: .whitespaces)
             }
@@ -47,10 +50,10 @@ struct ReleaseNotesView: View {
                             Text(LocalizedStringKey(release.heading))
                                 .font(.headline)
                                 .accessibilityAddTraits(.isHeader)
-                            ForEach(release.changes, id: \.self) { change in
+                            ForEach(release.changes.indices, id: \.self) { index in
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text("•").accessibilityHidden(true)
-                                    Text(LocalizedStringKey(change))
+                                    Text("\(index + 1).").accessibilityHidden(true)
+                                    Text(LocalizedStringKey(release.changes[index]))
                                 }
                             }
                         }

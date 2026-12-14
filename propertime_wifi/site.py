@@ -436,7 +436,7 @@ class ProperTimeSite:
         return entry_time
 
     def replace_exit_and_task(
-        self, entry_time: str, now: datetime, expect_existing_exit: bool
+        self, entry_time: str, now: datetime, expect_existing_exit: bool, *, finalize_only: bool = False
     ) -> str:
         existing_exit = self.read_time("exit_time", ("יציאה", "Exit", "OUT"))
         if expect_existing_exit and not existing_exit:
@@ -446,11 +446,15 @@ class ProperTimeSite:
             )
         punches = self.daily_punches()
         standard_rows = punches is not None and self._page().locator("#rows").count() == 1
+        if finalize_only and not standard_rows:
+            raise SiteError("Cannot verify the active interval and its task row on this layout.")
         if standard_rows:
             intervals = punches.intervals()
+            if finalize_only and intervals[-1][0] != entry_time:
+                raise SiteError("The active entry changed before closing the interval.")
             entry_time, existing_exit = intervals[-1]
             latest_repaired = self.reconcile_task_intervals(intervals)
-            if existing_exit and latest_repaired:
+            if existing_exit and (finalize_only or latest_repaired):
                 # The exit was already punched. A row-only retry completes this update.
                 return existing_exit
         elif punches and (len(punches.entries) > 1 or punches.exits != punches.interval_exits):

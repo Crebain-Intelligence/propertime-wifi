@@ -9,6 +9,13 @@ from typing import Optional
 
 
 @dataclass(frozen=True)
+class Session:
+    mode: str
+    # Epoch seconds for the current transition, or last input during a return trip.
+    since: float
+
+
+@dataclass(frozen=True)
 class DayState:
     work_date: str
     entry_time: Optional[str]
@@ -16,6 +23,7 @@ class DayState:
     active_entry_time: Optional[str]
     latest_exit_time: Optional[str]
     latest_exit_at: Optional[str]
+    session: Session = Session("idle", 0)
 
 
 class StateStore:
@@ -34,6 +42,11 @@ class StateStore:
                 latest_exit_time TEXT,
                 latest_exit_at TEXT,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS work_session (
+                work_date TEXT PRIMARY KEY,
+                mode TEXT NOT NULL,
+                since REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS event_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,36 +77,58 @@ class StateStore:
         )
         self.connection.commit()
 
+    def _write_session(self, work_date: str, session: Optional[Session]) -> None:
+        if session is not None:
+            self.connection.execute(
+                "INSERT OR REPLACE INTO work_session VALUES (?, ?, ?)",
+                (work_date, session.mode, session.since),
+            )
+
+    def change_session(self, day: DayState, session: Session) -> None:
+        # Do not overwrite a manual action that won a race with a service poll.
+        with self.connection:
+            self.connection.execute(
+                """INSERT INTO work_session VALUES (?, ?, ?)
+                   ON CONFLICT(work_date) DO UPDATE SET mode = excluded.mode, since = excluded.since
+                   WHERE mode = ? AND since = ?""",
+                (day.work_date, session.mode, session.since, day.session.mode, day.session.since),
+            )
+
     def get_day(self, work_date: str) -> DayState:
         row = self.connection.execute(
-            "SELECT * FROM daily_state WHERE work_date = ?", (work_date,)
+            """SELECT d.*, s.mode, s.since FROM (SELECT ? AS day) AS dates
+               LEFT JOIN daily_state d ON d.work_date = dates.day
+               LEFT JOIN work_session s ON s.work_date = dates.day""", (work_date,)
         ).fetchone()
-        if row is None:
-            return DayState(work_date, None, None, None, None, None)
+        # Legacy entries were created by the office-only scheduler.
+        mode = row["mode"] or ("office" if row["entry_time"] else "idle")
         return DayState(
-            row["work_date"],
+            work_date,
             row["entry_time"],
             row["entry_at"],
             row["active_entry_time"],
             row["latest_exit_time"],
             row["latest_exit_at"],
+            Session(mode, row["since"] or 0),
         )
 
-    def record_entry(self, work_date: str, entry_time: str, now: datetime) -> None:
+    def record_entry(self, work_date: str, entry_time: str, now: datetime,
+                     session: Optional[Session] = None) -> None:
         stamp = now.isoformat()
-        self.connection.execute(
-            """
-            INSERT INTO daily_state(work_date, entry_time, entry_at, active_entry_time, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(work_date) DO UPDATE SET
-                entry_time = excluded.entry_time,
-                entry_at = excluded.entry_at,
-                active_entry_time = excluded.active_entry_time,
-                updated_at = excluded.updated_at
-            """,
-            (work_date, entry_time, stamp, entry_time, stamp),
-        )
-        self.connection.commit()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO daily_state(work_date, entry_time, entry_at, active_entry_time, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(work_date) DO UPDATE SET
+                    entry_time = excluded.entry_time,
+                    entry_at = excluded.entry_at,
+                    active_entry_time = excluded.active_entry_time,
+                    updated_at = excluded.updated_at
+                """,
+                (work_date, entry_time, stamp, entry_time, stamp),
+            )
+            self._write_session(work_date, session)
 
     def start_pending(self, request: str, work_date: str) -> bool:
         if not request or not request.startswith(work_date + "/"):
@@ -112,7 +147,7 @@ class StateStore:
         with self.connection:
             self._claim_start(request)
 
-    def reserve_entry(self, work_date: str, *, start_request: str = "") -> bool:
+    def reserve_entry(self, work_date: str, pending: Optional[Session] = None, *, start_request: str = "") -> bool:
         # Commit the request and punch reservation together before the browser click.
         with self.connection:
             if start_request and not self._claim_start(start_request):
@@ -125,9 +160,11 @@ class StateStore:
                    )""",
                 (work_date, work_date),
             )
+            if result.rowcount == 1:
+                self._write_session(work_date, pending)
         return result.rowcount == 1
 
-    def reserve_additional_entry(self, work_date: str, after_exit_time: str, *, start_request: str = "") -> bool:
+    def reserve_additional_entry(self, work_date: str, after_exit_time: str, pending: Optional[Session] = None, *, start_request: str = "") -> bool:
         with self.connection:
             if start_request and not self._claim_start(start_request):
                 return False
@@ -135,10 +172,12 @@ class StateStore:
                 "INSERT OR IGNORE INTO interval_entry_attempts VALUES (?, ?)",
                 (work_date, after_exit_time),
             )
+            if result.rowcount == 1:
+                self._write_session(work_date, pending)
         return result.rowcount == 1
 
     def record_active_entry(self, work_date: str, entry_time: str, now: datetime,
-                            *, exit_time: Optional[str] = None) -> None:
+                            session: Optional[Session] = None, *, exit_time: Optional[str] = None) -> None:
         # Switch the displayed pair together and discard the old interval’s refresh timer.
         stamp = now.isoformat()
         with self.connection:
@@ -150,6 +189,7 @@ class StateStore:
                 """,
                 (stamp, entry_time, exit_time, stamp, work_date),
             )
+            self._write_session(work_date, session)
 
     def observe_exit(self, work_date: str, exit_time: Optional[str], now: datetime) -> None:
         # A manual punch updates the dashboard without restarting the refresh timer.
@@ -159,20 +199,22 @@ class StateStore:
                 (exit_time, now.isoformat(), work_date),
             )
 
-    def record_exit(self, work_date: str, exit_time: str, now: datetime) -> None:
+    def record_exit(self, work_date: str, exit_time: str, now: datetime,
+                    session: Optional[Session] = None) -> None:
         stamp = now.isoformat()
-        self.connection.execute(
-            """
-            INSERT INTO daily_state(work_date, latest_exit_time, latest_exit_at, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(work_date) DO UPDATE SET
-                latest_exit_time = excluded.latest_exit_time,
-                latest_exit_at = excluded.latest_exit_at,
-                updated_at = excluded.updated_at
-            """,
-            (work_date, exit_time, stamp, stamp),
-        )
-        self.connection.commit()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO daily_state(work_date, latest_exit_time, latest_exit_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(work_date) DO UPDATE SET
+                    latest_exit_time = excluded.latest_exit_time,
+                    latest_exit_at = excluded.latest_exit_at,
+                    updated_at = excluded.updated_at
+                """,
+                (work_date, exit_time, stamp, stamp),
+            )
+            self._write_session(work_date, session)
 
     def log(self, level: str, action: str, details: object, now: datetime) -> None:
         self.connection.execute(

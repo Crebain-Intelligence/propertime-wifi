@@ -25,7 +25,7 @@ struct SetupAssistant: View {
             switch step {
             case .network:
                 Label("Choose your work Wi-Fi", systemImage: "wifi").font(.title2)
-                Text("Connect this Mac to the network where you want to report attendance, then save it here.")
+                Text("Save your office network here. You can also enable automatic reporting away from the office in step 3.")
                 Button("Use Current Wi-Fi") {
                     navigation.showFeedback = true
                     model.captureCurrentNetwork()
@@ -87,7 +87,7 @@ struct SetupAssistant: View {
         .disabled(model.isBusy)
         .padding(26)
         .onAppear { model.refreshNetworkName() }
-        .frame(width: 600, height: 560)
+        .frame(width: 600, height: 600)
     }
 
     private func move(to next: Step) {

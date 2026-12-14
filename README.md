@@ -4,7 +4,7 @@
   <img src="mac_app/Assets/AppIcon.png" width="160" alt="ProperTime Wi-Fi clock icon">
 </p>
 
-A macOS utility that reports ProperTime attendance when the computer connects to a configured Wi-Fi network.
+A macOS utility that reports ProperTime attendance using office Wi-Fi and Mac activity away from the office.
 
 ## What it does
 
@@ -12,7 +12,7 @@ A macOS utility that reports ProperTime attendance when the computer connects to
 - Prevents duplicate punch-ins while supporting multiple work intervals in one day.
 - Shows the trigger Wi-Fi and today’s latest entry and exit in the main window, using the most recent attendance check.
 - Provides manual **Entry** and **Exit** buttons for immediate attendance updates.
-- After six hours, reports an exit and one task row for your selected assignment per worked interval.
+- In the office, reports an exit after six hours. Each interval has a separate task row for your selected assignment.
 - While still connected, replaces the exit and the same row every 15 minutes.
 - Sends a notification after every successful entry and exit update.
 - Runs in the menu bar and can start automatically at login.
@@ -21,6 +21,18 @@ A macOS utility that reports ProperTime attendance when the computer connects to
 The six-hour delay and refresh interval are configurable. Under **Reporting**, choose **Edit…** next to **Project / task** to load the current choices from ProperTime. Choose a project, select one of its tasks, then choose **Done**. Changing the project clears the previous task. If a menu has just one option, the app selects it automatically. Use the refresh button beside **Project** to reload the menus, or **Cancel** to keep your saved assignment.
 
 On ProperTime’s standard daily page, the app reads the menus without creating a row or recording a punch. It opens **New line** when reporting a worked interval. Custom layouts may require assignment names and selectors in **Advanced Config…**.
+
+## Remote work and train journeys
+
+**Reporting → Remote work** is enabled by default while automation is running, including when upgrading an older configuration. Choose **Timing…** to change any of the four timers, then **Save Settings**. Only the office network needs to be configured. To stop new remote entries, turn off the toggle. An open interval still finishes. Use **Pause Automation for Today** to suspend all automatic punches.
+
+1. **Starting away from the office.** The app checks the Mac's idle time during the usual Wi-Fi poll. After 10 minutes of sustained input it punches in at the current time. A gap of more than two minutes at the default poll rate resets qualification. New remote entries start Sunday through Thursday between 06:00 and 22:00 in the reporting time zone. A first remote session must fit before midnight, so with the nine-hour default it must start before 15:00.
+2. **Home.** The first remote interval stays open through breaks, locking and sleep. After nine elapsed hours the app reports one exit. If the Mac is asleep or offline, the app uses a real-time punch when it can reach ProperTime again that day. It never backdates or carries that exit into tomorrow. A completed home day or a successful manual **Exit** stops automatic reporting for the day.
+3. **Arriving at work.** Office Wi-Fi closes an open remote interval even after a short break. ProperTime needs a positive duration, so a same-minute arrival waits for the next minute. After confirming the exit, the app waits 10 minutes before recording a fresh office entry. The delay survives restarts. Leaving Wi-Fi cancels the pending entry. A later arrival still respects the minimum gap. Ordinary office days start immediately.
+4. **Leaving work.** After two minutes off office Wi-Fi the app keeps the latest confirmed office exit. If the office interval is still open, it punches out when it can reach ProperTime. Sustained Mac use can then start a separate return interval. After 15 minutes without input, the app punches out at the current time, including the idle period. The return interval also ends if office Wi-Fi reconnects.
+5. **Privacy and accuracy.** The app reads elapsed idle time and saves session timing locally. It does not capture keys, screen contents or application usage to detect activity. Personal use can also trigger reporting. Use **Pause Automation for Today** on a day off.
+
+Automatic remote sessions require ProperTime’s standard daily punch history and task rows. If a punch response is lost, the app checks the saved punches before continuing. An ambiguous history blocks the next punch. A new interval never refreshes the previous interval’s exit.
 
 ## Install on a Mac
 
@@ -51,7 +63,7 @@ On first launch the Setup Assistant opens at step 1. If you choose **Set Up Late
 
 1. **Choose your work Wi-Fi.** Connect the Mac to the network that should trigger reporting, then choose **Use Current Wi-Fi**. Confirm the name under **Selected Wi-Fi** and choose **Continue**. If the name is unavailable, choose **Show Wi-Fi Name** and allow location access when macOS asks.
 2. **Connect your ProperTime account.** Choose **Sign In** and log in in the browser window that opens. Back in the assistant, choose **Check ProperTime Page**. Look for **Connected · Today’s reporting page opened.** If the session has expired, choose **Sign In Again** and repeat the check. Choose **Continue**.
-3. **Review your reporting settings.** Choose a **Project** to see its available tasks under **Task**. The assistant selects the project or task automatically when there’s only one choice. If the menus fail to load, check your connection or go **Back** to sign in again. The first exit defaults to **6 hours**, with updates every **15 minutes**. By default, reporting uses the Mac’s local time zone and falls back to UTC if it cannot read that zone. An existing explicit time zone in Advanced Config takes precedence. Choose your notification and start-at-login preferences, then **Finish Setup**.
+3. **Review your reporting settings.** Choose a **Project** to see its available tasks under **Task**. The assistant selects the project or task automatically when there’s only one choice. If the menus fail to load, check your connection or go **Back** to sign in again. The first office exit defaults to **6 hours**, with updates every **15 minutes**. By default, reporting uses the Mac’s local time zone and falls back to UTC if it cannot read that zone. An existing explicit time zone in Advanced Config takes precedence. Choose your notification and start-at-login preferences, then **Finish Setup**.
 
 ### Start and verify
 
@@ -155,8 +167,8 @@ The repository uses the Actions secret `DISCORD_RELEASE_WEBHOOK` and the Actions
 
 ## Limitations
 
-- The Mac must be awake and online when an update is due.
-- The final reported exit can precede Wi-Fi departure by up to the configured refresh interval.
+- Reporting requires an awake Mac and a working connection to ProperTime. Missed updates can run later on the same reporting day.
+- The final office exit can precede Wi-Fi departure by up to the configured refresh interval.
 - ProperTime layouts vary by organization; advanced CSS selectors may require one-time calibration.
 - This is internal automation and is not an official ProperTime product.
 

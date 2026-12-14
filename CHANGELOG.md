@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0
+
+1. Remote work is enabled by default. Away from office Wi-Fi, 10 minutes of sustained Mac activity triggers a real-time entry. Use **Pause Automation for Today** on days off.
+2. A home day stays open through breaks for nine hours. If the Mac is asleep or offline when the exit is due, the app punches out when available that same day.
+3. Office Wi-Fi closes the remote session. A separate office entry follows 10 minutes later if still connected. A return trip can have its own interval, ending after 15 idle minutes.
+4. Adjust the timers under **Reporting → Remote work → Timing…**.
+
 ## 1.6.1
 
 - Setup and Reporting automatically select the project or task when its menu has only one choice.

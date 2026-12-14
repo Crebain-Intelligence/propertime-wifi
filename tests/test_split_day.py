@@ -105,7 +105,30 @@ class SplitDayTests(unittest.TestCase):
             self.assertEqual(site._task_rows().count(), 2)
             self.assertEqual(site.daily_punches().exits, ["09:06", "13:58"])
 
+            # A retry after a successful remote exit must never refresh that exit.
+            with self.assertRaisesRegex(SiteError, "active entry changed"):
+                site.replace_exit_and_task("07:43", datetime.now(), False, finalize_only=True)
+            self.assertEqual(site.replace_exit_and_task(
+                "10:07", datetime.now(), False, finalize_only=True), "13:58")
+            self.assertEqual(page.evaluate("punchCount"), 1)
+            self.assertEqual(site._task_rows().count(), 2)
+
+            # Finish a third (return trip) interval without touching either earlier pair.
             page.evaluate("""() => {
+                punches.push(['in','15:00']);
+                window.addExit = () => { punchCount++; punches.push(['out','15:45']); render(); };
+                render();
+            }""")
+            self.assertEqual(site.replace_exit_and_task(
+                "15:00", datetime.now(), False, finalize_only=True), "15:45")
+            self.assertEqual(site.daily_punches().intervals(),
+                             [("07:43", "09:06"), ("10:07", "13:58"), ("15:00", "15:45")])
+            self.assertEqual(site._task_rows().count(), 3)
+            self.assertTrue(first.evaluate("el => el.isConnected"))
+            self.assertTrue(site._interval_row("15:00", "15:45"))
+
+            page.evaluate("""() => {
+                window.addExit = () => { punchCount++; punches.push(['out','13:58']); render(); };
                 rows.replaceChildren();
                 punches = [['out','07:10'], ['out','08:30'], ['in','08:50']];
                 render();
