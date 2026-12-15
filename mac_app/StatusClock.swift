@@ -64,6 +64,7 @@ final class StatusClock: NSObject, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        model.refreshToday()
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?) -> NSMenuItem {
             let row = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -71,6 +72,15 @@ final class StatusClock: NSObject, NSMenuDelegate {
             return row
         }
         _ = add("Open ProperTime Wi-Fi", #selector(openWindow))
+        let today = model.attendance
+        if today.unavailable {
+            add("Attendance unavailable", nil).isEnabled = false
+        } else if let entry = today.entry {
+            add("Latest entry  ·  \(entry)", nil).isEnabled = false
+            if let exit = today.exit {
+                add("Latest exit  ·  \(exit)", nil).isEnabled = false
+            }
+        }
         menu.addItem(.separator())
         add(model.automationStatus, nil).isEnabled = false
         add(model.serviceRunning ? "Stop Automation" : "Start Automation", #selector(toggleService))

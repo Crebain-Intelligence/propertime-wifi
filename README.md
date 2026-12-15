@@ -77,7 +77,7 @@ Progress and results appear below **Entry** and **Exit**. If the reporting page 
 
 For a manual correction, choose **Open ProperTime** in **Today**. It opens the configured site in your default browser. Sign in there if prompted, open Today, and edit the report. Choose **Pause Automation for Today** in the dashboard or clock menu to skip automatic punch-ins and exit updates for the rest of the reporting day. An update already underway can finish. The pause survives reconnects and restarts and expires at midnight in the configured time zone. Choose **Resume Automation** to resume earlier. A stopped service stays stopped.
 
-Use the yellow minimize button, close the window, or choose **Hide to Menu Bar** to leave the app running in the menu bar. Click the clock icon and choose **Open ProperTime Wi-Fi** to return. You can also reopen the app from Applications.
+Use the yellow minimize button, close the window, or choose **Hide to Menu Bar** to leave the app running in the menu bar. Click the clock icon to see today’s latest saved entry and, once recorded, its exit. Choose **Open ProperTime Wi-Fi** to return to the main window. You can also reopen the app from Applications.
 
 ## Why it signs in separately
 

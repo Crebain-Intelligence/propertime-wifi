@@ -598,8 +598,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         NSWorkspace.shared.open(configURL)
     }
 
-    func refreshStatus() {
-        refreshNetworkName()
+    func refreshToday() {
         if let config {
             let day = reportingDate(timezone: config.timezone)
             let paused = (try? String(contentsOf: pauseURL, encoding: .utf8)) == day
@@ -607,6 +606,11 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
             let latest = AttendanceSummary.today(in: supportDirectory.appendingPathComponent("state.sqlite3"), day: day)
             if latest != attendance { attendance = latest }
         }
+    }
+
+    func refreshStatus() {
+        refreshNetworkName()
+        refreshToday()
         loggedIn = FileManager.default.fileExists(atPath: loginMarkerURL.path)
         let result = runSync(
             executable: URL(fileURLWithPath: "/bin/launchctl"),

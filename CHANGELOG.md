@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0
+
+1. The menu bar clock now shows today’s latest entry and its exit, if recorded.
+
 ## 1.7.0
 
 1. Remote work is enabled by default. Away from office Wi-Fi, 10 minutes of sustained Mac activity triggers a real-time entry. Use **Pause Automation for Today** on days off.
