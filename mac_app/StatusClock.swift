@@ -81,6 +81,12 @@ final class StatusClock: NSObject, NSMenuDelegate {
                 add("Latest exit  ·  \(exit)", nil).isEnabled = false
             }
         }
+        if !today.unavailable {
+            let action: ManualAction = today.entry == nil ? .entry : .exit
+            let row = add("Mark \(action.title) Now", #selector(markNow(_:)))
+            row.representedObject = action
+            row.isEnabled = model.loggedIn && !model.isBusy && model.canSaveAssignment
+        }
         menu.addItem(.separator())
         add(model.automationStatus, nil).isEnabled = false
         add(model.serviceRunning ? "Stop Automation" : "Start Automation", #selector(toggleService))
@@ -101,6 +107,10 @@ final class StatusClock: NSObject, NSMenuDelegate {
 
     @objc private func showReleaseNotes() { model.showReleaseNotes() }
     @objc private func checkForUpdates() { model.updates.check() }
+    @objc private func markNow(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? ManualAction else { return }
+        model.performManualUpdate(action, fromMenu: true)
+    }
     @objc private func openWindow() { model.showMainWindow() }
     @objc private func toggleService() {
         if model.serviceRunning { model.stopAutomation() }

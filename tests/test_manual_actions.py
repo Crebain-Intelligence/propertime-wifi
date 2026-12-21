@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -126,3 +127,22 @@ class ManualActionTests(unittest.TestCase):
         self.assertEqual(state.latest_exit_time, "10:30")
         self.assertIsNotNone(state.latest_exit_at)
 
+    @patch.object(main, "configure_logging")
+    @patch.object(main, "notify")
+    def test_menu_handles_its_own_notifications_without_muting_other_manual_updates(self, notify, _logging):
+        config = replace(self.config, notify_on_success=True)
+        self.site.ensure_entry.return_value = ("09:15", True)
+        self.site.replace_exit_and_task.return_value = "10:30"
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(main, "STATE_DB", Path(directory) / "state.sqlite3"), \
+                patch.object(Config, "load", return_value=config):
+            def run(command, *options):
+                with patch("sys.argv", ["propertime", command, "--config", "config.json", *options]):
+                    self.assertEqual(main.main(), 0)
+
+            run("manual-entry", "--app-notifies")
+            self.site.ensure_entry.return_value = ("09:15", False)
+            run("manual-exit", "--app-notifies")
+            notify.assert_not_called()
+            run("manual-exit")
+            notify.assert_called_once_with("ProperTime", "Exit and task row updated to 10:30")

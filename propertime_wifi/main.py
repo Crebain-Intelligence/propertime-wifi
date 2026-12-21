@@ -56,6 +56,10 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--app-notifies", action="store_true",
+        help="Let the app announce the result of a manual entry or exit.",
+    )
     return parser.parse_args()
 
 
@@ -649,6 +653,8 @@ def main() -> int:
                 return 2
             return 0
         if args.command in ("manual-entry", "manual-exit"):
+            if args.app_notifies:
+                config = replace(config, notify_on_success=False)
             store = StateStore(STATE_DB)
             try:
                 with browser_access():

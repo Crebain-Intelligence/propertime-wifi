@@ -4,6 +4,7 @@ import CoreWLAN
 import SystemConfiguration
 import SwiftUI
 import SQLite3
+import UserNotifications
 
 private let serviceLabel = "com.local.propertime-wifi"
 private let appLoginLabel = "com.local.propertime-wifi-ui"
@@ -113,6 +114,13 @@ struct AttendanceSummary: Equatable {
             }
         }
     }
+}
+
+enum ManualAction: String {
+    case entry = "manual-entry"
+    case exit = "manual-exit"
+
+    var title: String { self == .entry ? "Entry" : "Exit" }
 }
 
 enum ManualFeedback {
@@ -415,35 +423,35 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         }
     }
 
-    func recordManualEntry() {
-        reportManually("Entry", command: "manual-entry", progress: "Recording today’s entry…")
-    }
-
-    func updateManualExit() {
-        guard attendance.entry != nil else {
-            manualFeedback = .failure("Exit failed. Record or confirm today’s entry first.")
-            return
-        }
-        reportManually("Exit", command: "manual-exit", progress: "Updating today’s exit and task row…")
-    }
-
-    private func reportManually(_ action: String, command: String, progress: String) {
-        guard loggedIn else {
-            manualFeedback = .failure("\(action) failed. Sign in to ProperTime first.")
-            return
-        }
-        guard saveSettings() else {
-            manualFeedback = .failure("\(action) failed. \(message)")
-            return
-        }
-        manualFeedback = .busy(progress)
-        performEngineCommand(command, busyMessage: progress) { success, output in
-            self.refreshStatus()
-            let detail = self.clean(output, fallback: success
-                ? "\(action) update completed."
-                : "Check Today in ProperTime before retrying. See Logs for details.")
-            self.manualFeedback = success ? .success(detail) : .failure("\(action) failed. \(detail)")
+    func performManualUpdate(_ action: ManualAction, fromMenu: Bool = false) {
+        func finish(_ success: Bool, _ detail: String) {
+            self.manualFeedback = success ? .success(detail) : .failure("\(action.title) failed. \(detail)")
             self.message = ""
+            if fromMenu {
+                let title = success ? "\(action.title) confirmed" : "\(action.title) update failed"
+                postNotification(title: title, message: detail)
+            }
+        }
+
+        guard !isBusy, !installingUpdate else {
+            return finish(false, "Another update is in progress. Try again shortly.")
+        }
+        guard loggedIn else {
+            return finish(false, "Sign in to ProperTime before updating attendance.")
+        }
+        if action == .exit && attendance.entry == nil {
+            return finish(false, "Record or confirm today’s entry before updating the exit.")
+        }
+        guard saveSettings() else { return finish(false, message) }
+        let progress = action == .entry ? "Recording today’s entry…" : "Updating today’s exit and task row…"
+        manualFeedback = .busy(progress)
+        performEngineCommand(action.rawValue, arguments: fromMenu ? ["--app-notifies"] : [],
+                             busyMessage: progress) { success, output in
+            self.refreshStatus()
+            let fallback = success
+                ? "\(action.title) update completed."
+                : "Check Today in ProperTime before retrying. See Logs for details."
+            finish(success, self.clean(output, fallback: fallback))
         }
     }
 
@@ -568,10 +576,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
     }
 
     func testNotification() {
-        let process = Process()
-        process.executableURL = appExecutableURL
-        process.arguments = ["--notify", "ProperTime Wi-Fi", "Notifications are working."]
-        try? process.run()
+        postNotification(title: "ProperTime Wi-Fi", message: "Notifications are working.")
         message = "Sent a test notification."
     }
 
@@ -675,6 +680,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
 
     private func performEngineCommand(
         _ command: String,
+        arguments: [String] = [],
         busyMessage: String,
         completion: @escaping (Bool, String) -> Void
     ) {
@@ -684,7 +690,7 @@ final class AppModel: NSObject, ObservableObject, NSWindowDelegate, CLLocationMa
         let process = Process()
         let pipe = Pipe()
         process.executableURL = pythonURL
-        process.arguments = ["-m", "propertime_wifi.main", command, "--config", configURL.path]
+        process.arguments = ["-m", "propertime_wifi.main", command, "--config", configURL.path] + arguments
         process.currentDirectoryURL = engineURL
         process.environment = engineEnvironment()
         process.standardOutput = pipe
@@ -935,10 +941,10 @@ struct ContentView: View {
                             Text("Manual update")
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button("Entry") { model.recordManualEntry() }
+                            Button("Entry") { model.performManualUpdate(.entry) }
                                 .disabled(model.isBusy || !model.loggedIn || !model.canSaveAssignment)
                                 .help("Confirm an open entry or start a new interval after the latest exit.")
-                            Button("Exit") { model.updateManualExit() }
+                            Button("Exit") { model.performManualUpdate(.exit) }
                                 .disabled(model.isBusy || !model.loggedIn || !model.canSaveAssignment || model.attendance.entry == nil)
                                 .help("Close the open interval or replace its latest exit and task row.")
                         }
@@ -1277,8 +1283,18 @@ struct WindowAccessor: NSViewRepresentable {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var model: AppModel?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completion([.banner, .list, .sound])
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         model?.updates.prepareForTermination() ?? .terminateNow

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.0
+
+1. Choose **Mark Entry Now** from the clock menu to clock in. Once an entry is saved for today, the same line changes to **Mark Exit Now**. Choose it again to update the latest exit and task row.
+2. The clock menu sends a macOS notification with the result of each manual update, even when routine update notifications are off.
+
 ## 1.8.0
 
 1. The menu bar clock now shows today’s latest entry and its exit, if recorded.

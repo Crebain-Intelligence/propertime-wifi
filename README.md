@@ -79,6 +79,8 @@ For a manual correction, choose **Open ProperTime** in **Today**. It opens the c
 
 Use the yellow minimize button, close the window, or choose **Hide to Menu Bar** to leave the app running in the menu bar. Click the clock icon to see today’s latest saved entry and, once recorded, its exit. Choose **Open ProperTime Wi-Fi** to return to the main window. You can also reopen the app from Applications.
 
+Choose **Mark Entry Now** from the clock menu to clock in. Once today has a saved entry, the same line changes to **Mark Exit Now**. Choose it again to update the latest exit and task row. To start another interval, use **Entry** in the main window. With macOS notifications allowed, the clock menu reports success or failure even if routine update notifications are off.
+
 ## Why it signs in separately
 
 The Setup Assistant signs in through a dedicated Chromium profile. If the session expires, the app tries the saved sign-in already filled in on ProperTime’s login page. If a person needs to sign in, the service waits. Open **Setup**, continue to the account step, and choose **Sign In** to resume reporting. **Open ProperTime** uses your default browser’s own session for manual edits.
